@@ -45,7 +45,7 @@ func makeProfile(_ id: UUID, url: URL) throws -> WKWebView {
 
 func read(_ view: WKWebView, action: String = "return await readProfile()") throws -> [String: String] {
   let value: Any = try waitFor { callback in
-    view.callAsyncJavaScript(action, arguments: [:], in: nil, contentWorld: .page, completionHandler: callback)
+    view.callAsyncJavaScript(action, arguments: [:], in: nil, in: .page, completionHandler: callback)
   }
   guard let fields = value as? [String: String] else { throw TestFailure.assertion("Unexpected test data") }
   return fields
