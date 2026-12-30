@@ -16,6 +16,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     info = plistlib.loads(z.read(f"{app}/Info.plist"))
     assert info["CFBundleIdentifier"] == "com.yeenexus.yeeagent"
     assert info["CFBundleDisplayName"] == "YeeAgent"
+    assert info["CFBundleShortVersionString"] == "0.9.19"
     minimum = tuple(map(int, info["MinimumOSVersion"].split(".")))
     assert (minimum + (0, 0, 0))[:3] == (17, 0, 0), "Expected iOS 17.0 deployment target"
     name = info["CFBundleExecutable"]

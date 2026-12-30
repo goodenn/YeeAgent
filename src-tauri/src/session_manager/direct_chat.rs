@@ -320,11 +320,25 @@ impl SessionManager {
         && acc.lightweight_chat)
   }
 
+  #[cfg(target_os = "ios")]
+  pub(super) async fn validate_ios_profile_key(&self, key: &AccountKey) -> Result<(), String> {
+    let base = base_account_key(key);
+    let locked = self.inner.lock().await;
+    let mut matches = locked.store.accounts.iter().filter(|a| a.uuid.eq_ignore_ascii_case(&base.uuid));
+    let Some(record) = matches.next() else { return Err("账号 Profile 不存在，请重新选择".to_string()); };
+    if matches.next().is_some() || record.provider_id != base.provider_id {
+      return Err("账号 Profile 标识冲突，已暂停读取登录态".to_string());
+    }
+    Ok(())
+  }
+
   pub(crate) async fn read_protocol_cookie_header_for_key(
     &self,
     app: &AppHandle,
     key: &AccountKey,
   ) -> Result<String, String> {
+    #[cfg(target_os = "ios")]
+    self.validate_ios_profile_key(key).await?;
     if key.provider_id.is_cue() {
       return self.read_cue_cookie_header_for_key(app, key).await;
     }
@@ -527,6 +541,9 @@ impl SessionManager {
     key: &AccountKey,
     max_age_ms: u64,
   ) -> Result<String, String> {
+    if cfg!(target_os = "ios") {
+      return self.read_protocol_cookie_header_for_key(app, key).await;
+    }
     if key.provider_id.is_cue() || key.provider_id.is_xiaodou() {
       return self.read_protocol_cookie_header_for_key(app, key).await;
     }
@@ -3054,7 +3071,7 @@ impl SessionManager {
                   crate::protocol_client::ProtocolOutcome::Ok(_)
                   | crate::protocol_client::ProtocolOutcome::NeedsApproval { .. } => false,
                   crate::protocol_client::ProtocolOutcome::NeedsAuth(_)
-                  | crate::protocol_client::ProtocolOutcome::FallbackWebView(_) => has_next,
+                  | crate::protocol_client::ProtocolOutcome::FallbackWebView(_) => has_next && !cfg!(target_os = "ios"),
                 },
               };
               final_data = Some(attempt_data);

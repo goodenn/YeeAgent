@@ -22,6 +22,7 @@ pub struct OpenMobileAccountPayload {
   pub uuid: String,
   pub alias: String,
   pub auto_alias: bool,
+  pub expected_email: Option<String>,
   pub entry_url: String,
   pub allowed_hosts: Vec<String>,
   pub proxy_url: Option<String>,

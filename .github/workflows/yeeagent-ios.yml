@@ -44,6 +44,20 @@ jobs:
           test -z "$DIEHAO_SERVER_URL$DIEHAO_PRO_PUBLIC_KEY_B64$MAAM_RELAY_URL"
           xcodebuild -version
           uname -m
+      - name: Test profile safety and actual WebKit storage
+        timeout-minutes: 8
+        run: |
+          swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
+          /tmp/yeeagent-safety-tests
+          python3 scripts/profile-test/server.py > /tmp/yeeagent-profile-test.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          swiftc -target x86_64-apple-macos14.0 scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
+          /tmp/yeeagent-webkit-tests
       - name: Prepare native iOS tools
         timeout-minutes: 30
         run: |

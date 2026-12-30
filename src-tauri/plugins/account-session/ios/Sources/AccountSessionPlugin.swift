@@ -51,6 +51,7 @@ private struct OpenSessionArgs: Decodable {
   let uuid: String
   let alias: String
   let autoAlias: Bool
+  let expectedEmail: String?
   let entryUrl: String
   let allowedHosts: [String]
   let proxyUrl: String?
@@ -629,6 +630,7 @@ public class AccountSessionPlugin: Plugin {
         uuid: args.uuid.lowercased(),
         alias: args.alias,
         autoAlias: args.autoAlias,
+        expectedEmail: args.expectedEmail,
         entryUrl: args.entryUrl,
         allowedHosts: args.allowedHosts,
         proxyUrl: args.proxyUrl,
@@ -759,33 +761,31 @@ public class AccountSessionPlugin: Plugin {
         invoke.reject(AccountSessionLanguage.text("账号资料 UUID 无效", "Invalid account profile UUID"))
         return
       }
-      DispatchQueue.main.async {
-        if AccountSessionCoordinator.shared.isUuidActive(normUuid) {
+      enqueueCookieOp { done in
+        let coordinator = AccountSessionCoordinator.shared
+        guard coordinator.beginDeleteProfile(normUuid) else {
           invoke.reject(AccountSessionLanguage.text("目标 Profile 视图尚未销毁", "Target profile view is still active"))
+          done()
           return
+        }
+        let finish: (Error?) -> Void = { error in
+          defer { coordinator.finishDeleteProfile(normUuid); done() }
+          if let error {
+            invoke.reject(AccountSessionLanguage.text("删除 iOS 隔离资料失败: \(error.localizedDescription)",
+              "Failed to delete iOS profile: \(error.localizedDescription)"))
+            return
+          }
+          do { try LegacyCookieVault.shared.purgeProfile(uuid: normUuid) }
+          catch { invoke.reject(AccountSessionLanguage.text("未能清理旧版 Cookie 备份", "Failed to remove obsolete cookie backup")); return }
+          invoke.resolve()
         }
         if #available(iOS 17.0, *) {
           WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
-            guard uuids.contains(parsedUuid) else {
-              LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
-              invoke.resolve()
-              return
-            }
-            WKWebsiteDataStore.remove(forIdentifier: parsedUuid) { err in
-              if let err = err {
-                invoke.reject(AccountSessionLanguage.text(
-                  "删除 iOS 隔离资料失败: \(err.localizedDescription)",
-                  "Failed to delete iOS profile: \(err.localizedDescription)"
-                ))
-              } else {
-                LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
-                invoke.resolve()
-              }
-            }
+            guard uuids.contains(parsedUuid) else { finish(nil); return }
+            WKWebsiteDataStore.remove(forIdentifier: parsedUuid) { error in finish(error) }
           }
         } else {
-          LegacyCookieVault.shared.deleteProfile(uuid: normUuid)
-          invoke.resolve()
+          finish(nil)
         }
       }
     } catch {
@@ -1024,15 +1024,19 @@ public class AccountSessionPlugin: Plugin {
         }
 
         if #available(iOS 17.0, *) {
-          let store = AccountSessionCoordinator.shared.activeWebViewIfMatching(uuid: normUuid)?.configuration.websiteDataStore
-            ?? WKWebsiteDataStore(forIdentifier: parsedUuid)
-          store.httpCookieStore.getAllCookies { cookies in
-            _ = store
-            if !cookies.isEmpty {
-              LegacyCookieVault.shared.saveCookies(uuid: normUuid, cookies: cookies)
+          guard AccountSessionCoordinator.shared.mayReadProfile(normUuid) else {
+            invoke.reject(AccountSessionLanguage.text("账号已暂停，请检查登录状态", "Profile is paused; verify sign-in"))
+            done()
+            return
+          }
+          WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
+            guard uuids.contains(parsedUuid) else { invoke.reject("Profile not found"); done(); return }
+            let store = WKWebsiteDataStore(forIdentifier: parsedUuid)
+            store.httpCookieStore.getAllCookies { cookies in
+              _ = store
+              guard AccountSessionCoordinator.shared.mayReadProfile(normUuid) else { invoke.reject("Profile paused"); done(); return }
+              finishCopy(cookies)
             }
-            let fallback = LegacyCookieVault.shared.loadCookies(uuid: normUuid)
-            finishCopy(Self.mergeCookies(primary: cookies, fallback: fallback))
           }
         } else if let activeWv = AccountSessionCoordinator.shared.activeWebViewIfMatching(uuid: normUuid) {
           activeWv.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
@@ -1086,12 +1090,8 @@ public class AccountSessionPlugin: Plugin {
         let clearHosts = args.clearHosts ?? []
         if #available(iOS 17.0, *) {
           let store = WKWebsiteDataStore(forIdentifier: parsedUuid)
-          try? LegacyCookieVault.shared.mergeAndSaveCookies(
-            uuid: normUuid,
-            incoming: parsedCookies,
-            replaceConflicts: replaceConflicts,
-            clearHosts: clearHosts
-          )
+          do { try LegacyCookieVault.shared.purgeProfile(uuid: normUuid) }
+          catch { invoke.reject(AccountSessionLanguage.text("未能清理旧版 Cookie 备份", "Failed to remove obsolete cookie backup")); done(); return }
           Self.applyCookiesToStore(
             store.httpCookieStore,
             parsedCookies: parsedCookies,
@@ -1158,20 +1158,19 @@ public class AccountSessionPlugin: Plugin {
         }
 
         if #available(iOS 17.0, *) {
-          let activeStore = AccountSessionCoordinator.shared.activeWebViewIfMatching(uuid: normUuid)?.configuration.websiteDataStore
-          let store = activeStore ?? WKWebsiteDataStore(forIdentifier: parsedUuid)
-          store.httpCookieStore.getAllCookies { cookies in
-            let firstItems = Self.buildExportCookieItems(from: cookies, allowed: allowed)
-            if !firstItems.isEmpty || activeStore != nil {
+          guard AccountSessionCoordinator.shared.mayReadProfile(normUuid) else {
+            invoke.reject(AccountSessionLanguage.text("账号已暂停，请检查登录状态", "Profile is paused; verify sign-in"))
+            done()
+            return
+          }
+          WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
+            guard uuids.contains(parsedUuid) else { invoke.reject("Profile not found"); done(); return }
+            let store = WKWebsiteDataStore(forIdentifier: parsedUuid)
+            store.httpCookieStore.getAllCookies { cookies in
               _ = store
-              finishExport(cookies)
-              return
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-              store.httpCookieStore.getAllCookies { retryCookies in
-                _ = store
-                finishExport(retryCookies)
-              }
+              guard AccountSessionCoordinator.shared.mayReadProfile(normUuid) else { invoke.reject("Profile paused"); done(); return }
+              invoke.resolve(ExportProfileCookiesResult(cookies: Self.buildExportCookieItems(from: cookies, allowed: allowed)))
+              done()
             }
           }
         } else if let activeWv = AccountSessionCoordinator.shared.activeWebViewIfMatching(uuid: normUuid) {

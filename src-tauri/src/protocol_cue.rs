@@ -1591,6 +1591,9 @@ async fn open_cue_socketio_ws(
             || low_err.contains("reset")
             || low_err.contains("broken pipe")
             || low_err.contains("io"));
+        if cfg!(target_os = "ios") && matches!(status_opt, Some(403 | 429)) {
+          return ProtocolOutcome::NeedsAuth("服务返回安全或频率限制，请手动检查账号状态".to_string());
+        }
         let retryable = matches!(status_opt, Some(409 | 429 | 502 | 503)) || tls_or_io_retryable;
         if retryable && attempt < retry_delays_ms.len() {
           tokio::time::sleep(Duration::from_millis(retry_delays_ms[attempt])).await;

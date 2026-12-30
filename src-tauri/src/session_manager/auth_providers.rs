@@ -7,6 +7,8 @@ impl SessionManager {
     key: &AccountKey,
     hosts: Vec<String>,
   ) -> Result<String, String> {
+    #[cfg(target_os = "ios")]
+    self.validate_ios_profile_key(key).await?;
     #[cfg(target_os = "macos")]
     {
       let parsed_uuid = Uuid::parse_str(&key.uuid).map_err(|_| "无效的账号 UUID".to_string())?;
@@ -2570,6 +2572,7 @@ impl SessionManager {
         uuid: account.uuid.clone(),
         alias: account.alias.clone(),
         auto_alias: account.auto_alias,
+        expected_email: account.account_email.clone(),
         entry_url: sso_url.to_string(),
         allowed_hosts: spec.allowed_hosts,
         proxy_url: resolved_mobile_proxy,

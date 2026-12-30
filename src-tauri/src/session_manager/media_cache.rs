@@ -1416,6 +1416,18 @@ impl SessionManager {
   ) -> Result<PathBuf, String> {
     let (app_data_dir, blob_sha_opt, sh_cfg) = {
       let locked = self.inner.lock().await;
+      #[cfg(target_os = "ios")]
+      {
+        let referenced = |messages: &[GroupChatMessage]| {
+          messages.iter().any(|msg| msg.media.iter().any(|m| m.local_path.as_deref().map(str::trim) == Some(safe_name)))
+        };
+        let live = locked.store.group_chats.iter().any(|g| referenced(&g.messages))
+          || locked.store.cue_direct_chats.iter().any(|c| referenced(&c.messages)
+            || c.archived_topics.iter().any(|t| referenced(&t.messages)));
+        if !live && !locked.storage.has_media_reference(safe_name) {
+          return Err("缓存文件不属于任何当前会话，已拒绝读取".to_string());
+        }
+      }
       let path = locked.app_data_dir.join("media_cache").join(safe_name);
       if path.exists() {
         return Ok(path);

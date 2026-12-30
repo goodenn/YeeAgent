@@ -10,6 +10,7 @@ struct MobileAccountSessionSpec {
   let uuid: String
   let alias: String
   let autoAlias: Bool
+  let expectedEmail: String?
   let entryUrl: String
   let allowedHosts: [String]
   let proxyUrl: String?
@@ -202,11 +203,16 @@ final class LegacyCookieVault {
     try saveCookiesLocked(uuid: uuid, cookies: merged)
   }
 
-  func deleteProfile(uuid: String) {
+  func purgeProfile(uuid: String) throws {
+    guard UUID(uuidString: uuid) != nil else { throw NSError(domain: "YeeAgentProfile", code: 1) }
     lock.lock()
     defer { lock.unlock() }
-    try? FileManager.default.removeItem(at: fileUrl(for: uuid))
+    let url = fileUrl(for: uuid)
+    do { try FileManager.default.removeItem(at: url) }
+    catch let error as CocoaError where error.code == .fileNoSuchFile {}
   }
+
+  func deleteProfile(uuid: String) { try? purgeProfile(uuid: uuid) }
 }
 
 final class AccountSessionCoordinator {
@@ -216,6 +222,8 @@ final class AccountSessionCoordinator {
   private var eventChannel: Channel?
   private var latestSwitchSeq: UInt64 = 0
   private var activeSpec: MobileAccountSessionSpec?
+  private var pausedProfiles = Set<String>()
+  private var deletingProfiles = Set<String>()
   private weak var controllerRef: AccountWebViewController?
 
   private init() {}
@@ -243,7 +251,7 @@ final class AccountSessionCoordinator {
   func beginSession(_ spec: MobileAccountSessionSpec) -> AccountWebViewController? {
     lock.lock()
     defer { lock.unlock() }
-    if spec.switchSeq < latestSwitchSeq {
+    if spec.switchSeq < latestSwitchSeq || deletingProfiles.contains(spec.uuid.lowercased()) {
       return nil
     }
     latestSwitchSeq = spec.switchSeq
@@ -266,12 +274,46 @@ final class AccountSessionCoordinator {
     return activeSpec?.uuid.lowercased() == uuid.lowercased()
   }
 
+  func markProfilePaused(_ uuid: String) {
+    lock.lock(); defer { lock.unlock() }
+    pausedProfiles.insert(uuid.lowercased())
+  }
+
+  func resumeProfile(_ uuid: String) {
+    lock.lock(); defer { lock.unlock() }
+    pausedProfiles.remove(uuid.lowercased())
+  }
+
+  func mayReadProfile(_ uuid: String) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    let key = uuid.lowercased()
+    return !pausedProfiles.contains(key) && !deletingProfiles.contains(key)
+  }
+
+  func beginDeleteProfile(_ uuid: String) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    let key = uuid.lowercased()
+    guard activeSpec?.uuid.lowercased() != key, !deletingProfiles.contains(key) else { return false }
+    deletingProfiles.insert(key)
+    return true
+  }
+
+  func finishDeleteProfile(_ uuid: String) {
+    lock.lock(); defer { lock.unlock() }
+    deletingProfiles.remove(uuid.lowercased())
+    pausedProfiles.remove(uuid.lowercased())
+  }
+
   func activeWebViewIfMatching(uuid: String) -> WKWebView? {
     lock.lock()
     let matched = activeSpec?.uuid.lowercased() == uuid.lowercased()
     let vc = matched ? controllerRef : nil
     lock.unlock()
-    return vc?.currentMainWebView
+    guard let vc, let webView = vc.currentMainWebView, vc.isActiveProfileView(webView) else { return nil }
+    if #available(iOS 17.0, *) {
+      guard webView.configuration.websiteDataStore.identifier == UUID(uuidString: uuid) else { return nil }
+    }
+    return webView
   }
 
   func activeWebViewForSwitchSeq(_ switchSeq: UInt64) -> WKWebView? {
@@ -279,7 +321,8 @@ final class AccountSessionCoordinator {
     let matched = latestSwitchSeq == switchSeq && activeSpec?.switchSeq == switchSeq
     let vc = matched ? controllerRef : nil
     lock.unlock()
-    return vc?.currentMainWebView
+    guard let vc, let webView = vc.currentMainWebView, vc.isActiveProfileView(webView) else { return nil }
+    return webView
   }
 
   func markCommittedAndReveal(_ switchSeq: UInt64, title: String) {
@@ -446,7 +489,7 @@ final class AccountSessionCoordinator {
     if latestSwitchSeq == spec.switchSeq && activeSpec?.viewInstanceId == spec.viewInstanceId {
       activeSpec = nil
     }
-    let ch = eventChannel
+    let ch = latestSwitchSeq == spec.switchSeq ? eventChannel : nil
     lock.unlock()
     ch?.send(.dictionary([
       "kind": "activityClosed",
@@ -478,6 +521,43 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var consecutiveLoggedOutCount = 0
   private var capturedTypedIdentity: String = ""
   private var probeTimer: Timer?
+  private var securityPaused = false
+  private var confirmedEmail: String?
+
+  func isActiveProfileView(_ webView: WKWebView) -> Bool { ownsView(webView) && !securityPaused }
+
+  private func ownsView(_ webView: WKWebView?, spec: MobileAccountSessionSpec? = nil) -> Bool {
+    guard let webView else { return false }
+    let identity = spec ?? currentSpec
+    guard ProfileSafety.matches(uuid: identity.uuid, sequence: identity.switchSeq, view: identity.viewInstanceId,
+                                currentUuid: currentSpec.uuid, currentSequence: currentSpec.switchSeq, currentView: currentSpec.viewInstanceId),
+          AccountSessionCoordinator.shared.isCurrent(identity.switchSeq, identity.viewInstanceId),
+          webView === mainWebView || webView === popupWebView else { return false }
+    if #available(iOS 17.0, *) {
+      return webView.configuration.websiteDataStore.identifier == UUID(uuidString: identity.uuid)
+    }
+    return true
+  }
+
+  private func pauseForSafety(_ reason: String) {
+    guard !securityPaused else { return }
+    securityPaused = true
+    let spec = currentSpec
+    AccountSessionCoordinator.shared.markProfilePaused(spec.uuid)
+    spinner.stopAnimating()
+    AccountSessionCoordinator.shared.emitSessionLoggedOut(spec: spec)
+    let alert = UIAlertController(title: AccountSessionLanguage.text("账号安全暂停", "Account paused for safety"),
+      message: reason, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("返回账号列表", "Return to accounts"), style: .cancel) { [weak self] _ in
+      guard let self, self.currentSpec.switchSeq == spec.switchSeq,
+            self.currentSpec.viewInstanceId == spec.viewInstanceId else { return }
+      AccountSessionCoordinator.shared.emitActivityClosed(spec: spec)
+      self.closeFromManager()
+    })
+    alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("我会手动检查", "Inspect manually"), style: .default))
+    if presentedViewController == nil, viewIfLoaded?.window != nil { present(alert, animated: true) }
+    titleLabel.text = AccountSessionLanguage.text("⚠ 账号安全暂停 · ", "⚠ Account paused · ") + spec.alias
+  }
   private var staleResetDone = false
   private var hasConfirmedAuth = false
   private var lastProcessTerminateReloadAt: TimeInterval = 0
@@ -641,6 +721,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       uuid: old.uuid,
       alias: old.alias,
       autoAlias: old.autoAlias,
+      expectedEmail: old.expectedEmail,
       entryUrl: old.entryUrl,
       allowedHosts: old.allowedHosts,
       proxyUrl: nextVal,
@@ -879,6 +960,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       persistLegacyCookiesIfNeeded()
     }
     currentSpec = spec
+    securityPaused = !AccountSessionCoordinator.shared.mayReadProfile(spec.uuid)
+    confirmedEmail = ProfileSafety.normalizedEmail(spec.expectedEmail)
     committedSent = false
     consecutiveLoggedOutCount = 0
     capturedTypedIdentity = ""
@@ -888,7 +971,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     backButton.setTitle(AccountSessionLanguage.text("← 返回", "← Back"), for: .normal)
     reloadButton.setTitle(AccountSessionLanguage.text("刷新", "Refresh"), for: .normal)
     popupCloseButton.setTitle(AccountSessionLanguage.text("关闭弹窗", "Close"), for: .normal)
-    titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(spec.alias)")
+    titleLabel.text = securityPaused ? AccountSessionLanguage.text("⚠ 账号安全暂停 · ", "⚠ Account paused · ") + spec.alias : AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(spec.alias)")
 
     closePopupWebView()
     cancelAllDownloads()
@@ -896,6 +979,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     probeTimer?.invalidate()
     mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "diehaoDesktop")
     mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
+    mainWebView?.stopLoading()
+    mainWebView?.navigationDelegate = nil
+    mainWebView?.uiDelegate = nil
     mainWebView?.removeFromSuperview()
     mainWebView = nil
 
@@ -987,32 +1073,15 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if let entryUrl = URL(string: spec.entryUrl) {
       spinner.startAnimating()
       if #available(iOS 17.0, *) {
-        let uuid = spec.uuid
-        let switchSeq = spec.switchSeq
-        let viewInstanceId = spec.viewInstanceId
-        dataStore.httpCookieStore.getAllCookies { [weak self, weak wv] existing in
-          DispatchQueue.main.async {
-            guard let self = self, let wv = wv, self.mainWebView === wv else { return }
-            guard AccountSessionCoordinator.shared.isCurrent(switchSeq, viewInstanceId) else { return }
-            let savedCookies = existing.isEmpty ? LegacyCookieVault.shared.loadCookies(uuid: uuid) : []
-            if savedCookies.isEmpty {
-              wv.load(URLRequest(url: entryUrl))
-            } else {
-              let group = DispatchGroup()
-              for cookie in savedCookies {
-                group.enter()
-                dataStore.httpCookieStore.setCookie(cookie) {
-                  group.leave()
-                }
-              }
-              group.notify(queue: .main) { [weak self, weak wv] in
-                guard let self = self, let wv = wv, self.mainWebView === wv else { return }
-                guard AccountSessionCoordinator.shared.isCurrent(switchSeq, viewInstanceId) else { return }
-                wv.load(URLRequest(url: entryUrl))
-              }
-            }
-          }
+        // The native persistent store is the only credential source on iOS 17+.
+        // Remove the obsolete duplicate; never restore a logged-out cookie.
+        do {
+          try LegacyCookieVault.shared.purgeProfile(uuid: spec.uuid)
+        } catch {
+          pauseForSafety(AccountSessionLanguage.text("无法清理旧版 Cookie 备份，请关闭此账号并检查存储权限。", "Could not remove obsolete cookie backup. Close the profile and check storage."))
+          return
         }
+        wv.load(URLRequest(url: entryUrl))
       } else {
         let savedCookies = LegacyCookieVault.shared.loadCookies(uuid: spec.uuid)
         if savedCookies.isEmpty {
@@ -1040,6 +1109,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   private func persistLegacyCookiesIfNeeded() {
+    if #available(iOS 17.0, *) { return }
     guard let cookieStore = mainWebView?.configuration.websiteDataStore.httpCookieStore else {
       return
     }
@@ -1055,7 +1125,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     guard currentSpec.switchSeq == switchSeq, currentSpec.viewInstanceId == viewInstanceId else {
       return
     }
-    titleLabel.text = AccountSessionLanguage.localizeTitle(title)
+    if !securityPaused { titleLabel.text = AccountSessionLanguage.localizeTitle(title) }
   }
 
   func closeFromManager() {
@@ -1065,6 +1135,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     closePopupWebView()
     cancelAllDownloads()
     mainWebView?.stopLoading()
+    mainWebView?.navigationDelegate = nil
+    mainWebView?.uiDelegate = nil
+    mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "diehaoDesktop")
+    mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
+    mainWebView?.removeFromSuperview()
+    mainWebView = nil
     if presentingViewController != nil {
       dismiss(animated: true)
     }
@@ -1144,6 +1220,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard ownsView(message.webView), !securityPaused else { return }
     if message.name == "maamDownload" {
       handleJsDownloadMessage(message.body, webView: message.webView)
       return
@@ -1156,9 +1233,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           let rawJson = dict["rawJson"] as? String else {
       return
     }
+    let originSpec = currentSpec
     guard let parsed = parseDesktopActionBatch(rawJson) else {
       DispatchQueue.main.async { [weak self] in
-        self?.notifyDesktopActionRejected(requestId: requestId)
+        guard let self, self.ownsView(message.webView, spec: originSpec) else { return }
+        self.notifyDesktopActionRejected(requestId: requestId)
       }
       return
     }
@@ -1173,10 +1252,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       return
     }
     DispatchQueue.main.async { [weak self] in
-      guard let self = self, self.viewIfLoaded?.window != nil else {
-        self?.notifyDesktopActionRejected(requestId: requestId)
-        return
-      }
+      guard let self = self, self.viewIfLoaded?.window != nil, self.ownsView(message.webView, spec: spec), !self.securityPaused else { return }
       let alert = UIAlertController(
         title: AccountSessionLanguage.text("确认远程执行电脑操作", "Confirm Remote Desktop Action"),
         message: parsed.summary,
@@ -1186,7 +1262,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         title: AccountSessionLanguage.text("拒绝", "Deny"),
         style: .cancel
       ) { [weak self] _ in
-        self?.notifyDesktopActionRejected(requestId: requestId)
+        guard let self, self.ownsView(message.webView, spec: spec) else { return }
+        self.notifyDesktopActionRejected(requestId: requestId)
       })
       alert.addAction(UIAlertAction(
         title: AccountSessionLanguage.text("允许执行", "Allow"),
@@ -1227,6 +1304,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   @objc private func handleReloadTapped() {
+    // A reload is a deliberate user action, never an automatic challenge retry.
+    securityPaused = false
+    AccountSessionCoordinator.shared.resumeProfile(currentSpec.uuid)
+    titleLabel.text = AccountSessionLanguage.localizeTitle("\(currentSpec.providerName) · \(currentSpec.alias)")
     if let popup = popupWebView, !popupContainer.isHidden {
       popup.reload()
     } else {
@@ -1315,6 +1396,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
+    guard ownsView(webView) else { decisionHandler(.cancel); return }
     guard let url = navigationAction.request.url else {
       decisionHandler(.allow)
       return
@@ -1419,8 +1501,15 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     decidePolicyFor navigationResponse: WKNavigationResponse,
     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
   ) {
+    guard ownsView(webView) else { decisionHandler(.cancel); return }
     let response = navigationResponse.response
     let http = response as? HTTPURLResponse
+    if navigationResponse.isForMainFrame, let status = http?.statusCode,
+       ProfileSafety.shouldPause(status: status),
+       AccountSessionCoordinator.shared.hostMatchesAllowed(response.url, allowedHosts: currentSpec.allowedHosts) {
+      pauseForSafety(AccountSessionLanguage.text("服务返回安全限制或频率限制（HTTP \(status)）。请手动确认后再继续。",
+        "The service returned a security or rate restriction (HTTP \(status)). Check manually before continuing."))
+    }
     let disposition = http?.value(forHTTPHeaderField: "Content-Disposition")?
       .split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespacesAndNewlines)
     let isAttachment = disposition?.caseInsensitiveCompare("attachment") == .orderedSame
@@ -1459,6 +1548,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    guard ownsView(webView) else { return }
     if webView === popupWebView {
       popupCommitted = true
       popupContainer.isHidden = false
@@ -1473,6 +1563,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard ownsView(webView) else { return }
+    let spec = currentSpec
     if webView === mainWebView {
       spinner.stopAnimating()
       persistLegacyCookiesIfNeeded()
@@ -1483,11 +1575,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       webView.evaluateJavaScript(checkJs) { [weak self] result, _ in
         guard let self = self, (result as? Bool) == true else { return }
         DispatchQueue.main.async {
+          guard self.ownsView(webView, spec: spec) else { return }
           if webView === self.popupWebView {
             self.closePopupWebView()
           }
           AccountSessionCoordinator.shared.emitExternalAuthUnavailable(
-            spec: self.currentSpec,
+            spec: spec,
             reason: AccountSessionLanguage.text(
               "Google 安全策略禁止内置页授权，请改用邮箱/验证码登录，或在电脑端登录后同步登录态",
               "Google blocks embedded WebView sign-in. Use email/code login or sync your session from desktop."
@@ -1506,7 +1599,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         self.closePopupWebView()
         return
       }
-      guard webView === self.mainWebView else { return }
+      guard self.ownsView(webView), webView === self.mainWebView, !self.securityPaused else { return }
       let now = Date().timeIntervalSince1970
       guard now - self.lastProcessTerminateReloadAt >= 2.0 else { return }
       self.lastProcessTerminateReloadAt = now
@@ -1528,6 +1621,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   private func handleLoadError(_ webView: WKWebView, error: Error) {
+    guard ownsView(webView) else { return }
     let nsErr = error as NSError
     if webView === popupWebView {
       if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
@@ -1650,12 +1744,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     return cleaned
   }
 
-  private func persistDownloadedTempFile(_ tempFile: URL, suggestedName: String, mimeType: String?) {
+  private func persistDownloadedTempFile(_ tempFile: URL, suggestedName: String, mimeType: String?, spec: MobileAccountSessionSpec) {
     let fileManager = FileManager.default
     defer { try? fileManager.removeItem(at: tempFile.deletingLastPathComponent()) }
+    guard AccountSessionCoordinator.shared.isCurrent(spec.switchSeq, spec.viewInstanceId), UUID(uuidString: spec.uuid) != nil else { return }
     do {
       let documents = try fileManager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-      let directory = documents.appendingPathComponent("Downloads", isDirectory: true)
+      let directory = documents.appendingPathComponent("Downloads", isDirectory: true).appendingPathComponent(spec.uuid.lowercased(), isDirectory: true)
       try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
       let safeName = Self.sanitizeDownloadFilename(suggestedName, mimeType: mimeType)
       let baseUrl = URL(fileURLWithPath: safeName)
@@ -1667,7 +1762,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         let destination = directory.appendingPathComponent(name, isDirectory: false)
         do {
           try fileManager.moveItem(at: tempFile, to: destination)
-          finishSavedFileUi(destination: destination, filename: name, mimeType: mimeType ?? "")
+          DispatchQueue.main.async { [weak self] in
+            guard let self, self.ownsView(self.mainWebView, spec: spec) else { return }
+            self.finishSavedFileUi(destination: destination, filename: name, mimeType: mimeType ?? "", spec: spec)
+          }
           return
         } catch let error as CocoaError where error.code == .fileWriteFileExists {
           counter += 1
@@ -1680,19 +1778,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
   }
 
-  private func finishSavedFileUi(destination: URL, filename: String, mimeType: String) {
+  private func finishSavedFileUi(destination: URL, filename: String, mimeType: String, spec: MobileAccountSessionSpec) {
     if let mediaKind = IosMediaSaver.photoLibraryMediaKind(
       mimeType: mimeType,
       pathExtension: destination.pathExtension
     ) {
       IosMediaSaver.saveMediaFileToPhotoLibrary(fileUrl: destination, kind: mediaKind) { [weak self] savedToPhotos in
-        guard let self = self else { return }
+        guard let self = self, self.ownsView(self.mainWebView, spec: spec) else { return }
         if savedToPhotos {
           self.presentDownloadCompletedAlert(
             destination: destination,
             message: AccountSessionLanguage.text(
-              "已保存到相册，并备份至「文件」→「YeeAgent」→ Downloads：\(filename)",
-              "Saved to Photos and Files → YeeAgent → Downloads: \(filename)"
+              "已保存到相册，并备份至「文件」→「YeeAgent」→ Downloads → \(spec.uuid)：\(filename)",
+              "Saved to Photos and Files → YeeAgent → Downloads → \(spec.uuid): \(filename)"
             )
           )
         } else {
@@ -1701,11 +1799,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     } else {
       DispatchQueue.main.async { [weak self] in
-        self?.presentDownloadCompletedAlert(
+        guard let self, self.ownsView(self.mainWebView, spec: spec) else { return }
+        self.presentDownloadCompletedAlert(
           destination: destination,
           message: AccountSessionLanguage.text(
-            "已保存到「文件」→「YeeAgent」→ Downloads：\(filename)",
-            "Saved in Files → YeeAgent → Downloads: \(filename)"
+            "已保存到「文件」→「YeeAgent」→ Downloads → \(spec.uuid)：\(filename)",
+            "Saved in Files → YeeAgent → Downloads → \(spec.uuid): \(filename)"
           )
         )
       }
@@ -1802,8 +1901,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       jsDownloadLock.unlock()
       guard let session else { return }
       try? session.handle.close()
+      let spec = currentSpec
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-        self?.persistDownloadedTempFile(session.fileUrl, suggestedName: session.filename, mimeType: session.mimeType)
+        self?.persistDownloadedTempFile(session.fileUrl, suggestedName: session.filename, mimeType: session.mimeType, spec: spec)
       }
     case "fail":
       guard let token = dict["token"] as? String else { return }
@@ -1832,6 +1932,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let isBase64 = metaParts.contains { $0.caseInsensitiveCompare("base64") == .orderedSame }
     let mimeType = metaParts.first.flatMap { $0.isEmpty ? nil : $0 } ?? "application/octet-stream"
     let filename = Self.sanitizeDownloadFilename(hintName.isEmpty ? nil : hintName, mimeType: mimeType)
+    let spec = currentSpec
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let data: Data?
       if isBase64 {
@@ -1853,7 +1954,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         let tmpFile = tmpDir.appendingPathComponent(filename, isDirectory: false)
         try data.write(to: tmpFile)
-        self?.persistDownloadedTempFile(tmpFile, suggestedName: filename, mimeType: mimeType)
+        self?.persistDownloadedTempFile(tmpFile, suggestedName: filename, mimeType: mimeType, spec: spec)
       } catch {
         try? FileManager.default.removeItem(at: tmpDir)
         DispatchQueue.main.async {
@@ -1864,11 +1965,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   private func startNativeUrlDownload(_ url: URL, hintName: String, webView: WKWebView?) {
-    if #available(iOS 14.5, *), let wv = webView {
+    guard let wv = webView, ownsView(wv), !securityPaused else { return }
+    let spec = currentSpec
+    if #available(iOS 14.5, *) {
       var req = URLRequest(url: url)
       req.setValue(Self.safariUserAgent, forHTTPHeaderField: "User-Agent")
-      wv.startDownload(using: req) { [weak self] download in
-        guard let self = self else { return }
+      wv.startDownload(using: req) { [weak self, weak wv] download in
+        guard let self = self, let wv, self.ownsView(wv, spec: spec), !self.securityPaused else { download.cancel(nil); return }
         download.delegate = self
         let cleanHint = hintName.trimmingCharacters(in: .whitespacesAndNewlines)
         self.activeDownloads[ObjectIdentifier(download)] = (
@@ -1880,28 +1983,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
       return
     }
-    let session = URLSession(configuration: .ephemeral)
-    let task = session.downloadTask(with: url) { [weak self] location, response, error in
-      session.finishTasksAndInvalidate()
-      if let error {
-        DispatchQueue.main.async { self?.showDownloadFailure(error) }
-        return
-      }
-      guard let location else { return }
-      let mime = response?.mimeType
-      let suggested = hintName.isEmpty ? (response?.suggestedFilename ?? url.lastPathComponent) : hintName
-      let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("maam-urldl-\(UUID().uuidString)", isDirectory: true)
-      do {
-        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        let tmpFile = tmpDir.appendingPathComponent(Self.sanitizeDownloadFilename(suggested, mimeType: mime), isDirectory: false)
-        try FileManager.default.moveItem(at: location, to: tmpFile)
-        self?.persistDownloadedTempFile(tmpFile, suggestedName: suggested, mimeType: mime)
-      } catch {
-        try? FileManager.default.removeItem(at: tmpDir)
-        DispatchQueue.main.async { self?.showDownloadFailure(error) }
-      }
-    }
-    task.resume()
+
   }
 
   func webView(
@@ -1910,6 +1992,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     for navigationAction: WKNavigationAction,
     windowFeatures: WKWindowFeatures
   ) -> WKWebView? {
+    guard ownsView(webView), let mainStore = mainWebView?.configuration.websiteDataStore else { return nil }
+    if #available(iOS 17.0, *) {
+      guard configuration.websiteDataStore.identifier == mainStore.identifier else { return nil }
+    }
     if let target = navigationAction.request.url,
        AccountSessionCoordinator.shared.isGoogleOAuthHost(target),
        !currentSpec.allowedHosts.contains("*"),
@@ -1990,12 +2076,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
   private func runProbeTick() {
     let spec = currentSpec
-    guard AccountSessionCoordinator.shared.isCurrent(spec.switchSeq, spec.viewInstanceId) else {
-      return
-    }
+    guard !securityPaused, ownsView(mainWebView, spec: spec) else { return }
     if let popup = popupWebView, !popupContainer.isHidden {
-      popup.evaluateJavaScript(Self.identityProbeJs) { [weak self] result, _ in
-        guard let self = self,
+      popup.evaluateJavaScript(Self.identityProbeJs) { [weak self, weak popup] result, _ in
+        guard let self = self, let popup, self.ownsView(popup, spec: spec), !self.securityPaused,
               let jsonStr = result as? String,
               let data = jsonStr.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -2011,12 +2095,16 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     }
 
-    mainWebView?.evaluateJavaScript(Self.identityProbeJs) { [weak self] result, _ in
-      guard let self = self else { return }
-      guard AccountSessionCoordinator.shared.isCurrent(spec.switchSeq, spec.viewInstanceId),
+    guard let boundView = mainWebView else { return }
+    boundView.evaluateJavaScript(Self.identityProbeJs) { [weak self, weak boundView] result, _ in
+      guard let self = self, let boundView, self.ownsView(boundView, spec: spec), !self.securityPaused,
             let jsonStr = result as? String,
             let data = jsonStr.data(using: .utf8),
             let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        return
+      }
+      if dict["securityPaused"] as? Bool == true {
+        self.pauseForSafety(AccountSessionLanguage.text("检测到网页安全验证或服务限制。请手动处理后继续。", "Security verification or service restriction detected. Continue manually."))
         return
       }
       let typed = (dict["typed"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2025,7 +2113,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
       let isAuth = (dict["auth"] as? Bool) ?? false
       let loggedOut = (dict["loggedOut"] as? Bool) ?? false
-      let stale = (dict["staleSession"] as? Bool) ?? false
 
       if isAuth {
         self.hasConfirmedAuth = true
@@ -2033,7 +2120,15 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         self.staleResetDone = false
         self.persistLegacyCookiesIfNeeded()
         let email = (dict["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedId = !email.isEmpty ? email : self.capturedTypedIdentity
+        if let detected = ProfileSafety.normalizedEmail(dict["verifiedEmail"] as? String) {
+          if ProfileSafety.identityMismatch(expected: self.confirmedEmail, detected: detected) {
+            self.pauseForSafety(AccountSessionLanguage.text("检测到与此 Profile 已记录的账号不一致。请核对并手动登录正确的账号。",
+              "The signed-in identity differs from this profile. Verify and sign in to the intended account."))
+            return
+          }
+          self.confirmedEmail = detected
+        }
+        let resolvedId = self.confirmedEmail ?? (email.contains("@") ? "" : email)
         let avatar = dict["avatar"] as? String
         let quotaText = dict["quotaText"] as? String
         let quotaPct = (dict["quotaPct"] as? NSNumber)?.intValue
@@ -2055,16 +2150,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         self.consecutiveLoggedOutCount += 1
         if self.consecutiveLoggedOutCount >= 2 {
           AccountSessionCoordinator.shared.emitSessionLoggedOut(spec: spec)
-          if stale && !self.staleResetDone && self.hasConfirmedAuth && self.capturedTypedIdentity.isEmpty {
-            self.staleResetDone = true
-            if spec.providerId == "muse", let entryUrl = URL(string: "https://muse.ai/") {
-              self.mainWebView?.load(URLRequest(url: entryUrl))
-            } else if spec.providerId == "hark", let loginUrl = URL(string: "https://app.hark.com/login") {
-              self.mainWebView?.load(URLRequest(url: loginUrl))
-            } else if spec.providerId == "cue", let loginUrl = URL(string: "https://cue.im/login?from=desktop&type=signIn&desktopAgents=1&redirectUrl=https%3A%2F%2Fcue.im%2Flogin-success%3FdesktopAgents%3D1%26agentsScheme%3Dcue") {
-              self.mainWebView?.load(URLRequest(url: loginUrl))
-            }
-          }
           self.hasConfirmedAuth = false
         }
       }
@@ -2281,6 +2366,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           try {
             const parsedUrl = new URL(reqUrl || '', location.origin);
             const path = (parsedUrl.origin === location.origin || parsedUrl.hostname === 'api.manus.im') ? parsedUrl.pathname : '';
+            if (path && (res.status === 403 || res.status === 429)) {
+              window.__yeeagentRestricted = true;
+              return;
+            }
+            if (window.__yeeagentRestricted === true) return;
             if (res.status === 401 && (path.startsWith('/api/') || parsedUrl.hostname === 'api.manus.im')) {
               if (initHost.endsWith('muse.ai') && path !== '/api/auth/check' && path !== '/api/client-version') {
                 if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(true);
@@ -2300,23 +2390,26 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       };
     }
     window.__maamVerifySession = async (force) => {
-      if (authCheck.inflight || typeof origFetch !== 'function') return;
+      if (window.__yeeagentRestricted === true || authCheck.inflight || typeof origFetch !== 'function') return;
       const now = Date.now();
       if (!force && authCheck.checkedAt && now - authCheck.checkedAt < 12000) return;
       authCheck.inflight = true;
       try {
         if (initHost.endsWith('muse.ai')) {
           const r1 = await origFetch.call(window, '/api/client-version', { credentials: 'same-origin', cache: 'no-store' });
+          if (r1 && (r1.status === 403 || r1.status === 429)) { window.__yeeagentRestricted = true; return; }
           if (r1 && r1.status === 401) { markAuthInvalid(); return; }
           if (r1 && r1.ok) {
             const r2 = await origFetch.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store' });
-            if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid(); return; }
-            if (r2 && r2.ok) { markAuthOk(); return; }
+            if (r2 && (r2.status === 403 || r2.status === 429)) { window.__yeeagentRestricted = true; return; }
+            if (r2 && r2.status === 401) { markAuthInvalid(); return; }
+            if (r2 && r2.ok) { const auth = await r2.clone().json().catch(() => null); const email = auth?.user?.email || auth?.email; if (typeof email === 'string') window.__yeeagentVerifiedEmail = email; markAuthOk(); return; }
           }
         } else if (initHost.endsWith('hark.com')) {
           const r = await origFetch.call(window, '/api/profile', { credentials: 'include', cache: 'no-store' });
+          if (r && (r.status === 403 || r.status === 429)) { window.__yeeagentRestricted = true; return; }
           if (r && r.status === 401) { markAuthInvalid(); return; }
-          if (r && r.ok) { r.clone().text().then(inspectText).catch(() => {}); markAuthOk(); return; }
+          if (r && r.ok) { const profile = await r.clone().json().catch(() => null); const email = profile?.email || profile?.user?.email; if (typeof email === 'string') window.__yeeagentVerifiedEmail = email; r.clone().text().then(inspectText).catch(() => {}); markAuthOk(); return; }
         } else if (initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im')) {
           const mTok = (document.cookie || '').match(/(?:^|;\s*)(?:cue_session_id|session_id)=([^;]+)/);
           const tok = mTok ? decodeURIComponent(mTok[1]).trim() : '';
@@ -2334,11 +2427,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             },
             body: '{}'
           });
-          if (r && (r.status === 401 || r.status === 403)) { markAuthInvalid(); return; }
+          if (r && (r.status === 403 || r.status === 429)) { window.__yeeagentRestricted = true; return; }
+          if (r && r.status === 401) { markAuthInvalid(); return; }
           if (r && r.ok) {
             const j = await r.json().catch(() => null);
             if (j && j.userId) {
-              if (typeof j.email === 'string' && j.email.includes('@')) window.__maamApiEmail = j.email.trim().toLowerCase();
+              if (typeof j.email === 'string' && j.email.includes('@')) { window.__maamApiEmail = j.email.trim().toLowerCase(); window.__yeeagentVerifiedEmail = window.__maamApiEmail; }
               markAuthOk();
               return;
             }
@@ -2347,7 +2441,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           }
         } else if (initHost === 'doubao.com' || initHost.endsWith('.doubao.com')) {
           const r = await origFetch.call(window, 'https://www.doubao.com/passport/account/info/v2/?aid=1068172', { credentials: 'include', cache: 'no-store' });
-          if (r && (r.status === 401 || r.status === 403)) { markAuthInvalid(); return; }
+          if (r && (r.status === 403 || r.status === 429)) { window.__yeeagentRestricted = true; return; }
+          if (r && r.status === 401) { markAuthInvalid(); return; }
           if (r && r.ok) {
             const j = await r.json().catch(() => null);
             const uid = j && j.data && j.data.user_id_str ? String(j.data.user_id_str).trim() : '';
@@ -2401,6 +2496,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const hasFocusedInput = Boolean(activeEl && activeEl.tagName === 'INPUT' && !activeEl.disabled && !activeEl.readOnly);
     const hasComposer = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).some((el) => !el.disabled && !el.readOnly && el.getBoundingClientRect().width > 100);
     const bodyText = (document.body && document.body.innerText) || '';
+    const securityHeading = Array.from(document.querySelectorAll('h1, h2, [role="heading"]'))
+      .filter(el => el.getBoundingClientRect().width > 0)
+      .some(el => /verify (?:that )?you are (?:a )?human|security check|unusual activity|too many requests|rate limit|安全验证|请验证您是人类|请求过于频繁/i.test(el.innerText || ''));
+    if ((!hasComposer && securityHeading) || window.__yeeagentRestricted === true) {
+      return JSON.stringify({securityPaused: true});
+    }
     const bad = /^(support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin)@/i;
     const providerMail = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|cue\.im|manus\.im|meta\.com|facebook\.com)$/i;
     const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
@@ -2475,7 +2576,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if (bm) cands.push(...bm);
     const clean = cands.map((x) => String(x).toLowerCase()).filter((x) => !bad.test(x) && !x.endsWith('@example.com'));
     const foundEmail = clean.find((e) => !providerMail.test(e)) || clean[0] || '';
-    return JSON.stringify({ auth: true, loggedOut: false, staleSession: false, typed, email: foundEmail, avatar: '', quotaText, quotaPct, quotaDetail: detail });
+    return JSON.stringify({ auth: true, loggedOut: false, staleSession: false, typed, email: foundEmail, verifiedEmail: window.__yeeagentVerifiedEmail || '', avatar: '', quotaText, quotaPct, quotaDetail: detail });
   } catch (_) {
     return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed: '', email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
   }
@@ -2486,6 +2587,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 @available(iOS 14.5, *)
 extension AccountWebViewController: WKDownloadDelegate {
   func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    guard ownsView(webView), !securityPaused else { download.cancel(nil); return }
     download.delegate = self
     activeDownloads[ObjectIdentifier(download)] = (download: download, file: nil, hintName: nil, mimeType: nil)
     if webView === popupWebView && !popupCommitted {
@@ -2494,6 +2596,7 @@ extension AccountWebViewController: WKDownloadDelegate {
   }
 
   func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    guard ownsView(webView), !securityPaused else { download.cancel(nil); return }
     download.delegate = self
     activeDownloads[ObjectIdentifier(download)] = (download: download, file: nil, hintName: nil, mimeType: nil)
     if webView === popupWebView && !popupCommitted {
@@ -2517,9 +2620,9 @@ extension AccountWebViewController: WKDownloadDelegate {
     suggestedFilename: String,
     completionHandler: @escaping (URL?) -> Void
   ) {
-    let existing = activeDownloads[ObjectIdentifier(download)]
-    let preferredName = (existing?.hintName?.isEmpty == false)
-      ? existing?.hintName
+    guard let existing = activeDownloads[ObjectIdentifier(download)] else { completionHandler(nil); return }
+    let preferredName = (existing.hintName?.isEmpty == false)
+      ? existing.hintName
       : (suggestedFilename.isEmpty ? response.suggestedFilename : suggestedFilename)
     let filename = Self.sanitizeDownloadFilename(preferredName, mimeType: response.mimeType)
     let temporaryDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -2531,7 +2634,7 @@ extension AccountWebViewController: WKDownloadDelegate {
       activeDownloads[ObjectIdentifier(download)] = (
         download: download,
         file: file,
-        hintName: existing?.hintName,
+        hintName: existing.hintName,
         mimeType: response.mimeType
       )
       completionHandler(file)
@@ -2547,14 +2650,15 @@ extension AccountWebViewController: WKDownloadDelegate {
           let file = entry.file else { return }
     let filename = file.lastPathComponent
     let mimeType = entry.mimeType
+    let spec = currentSpec
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      self?.persistDownloadedTempFile(file, suggestedName: filename, mimeType: mimeType)
+      self?.persistDownloadedTempFile(file, suggestedName: filename, mimeType: mimeType, spec: spec)
     }
   }
 
   func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-    if let entry = activeDownloads.removeValue(forKey: ObjectIdentifier(download)),
-       let file = entry.file {
+    guard let entry = activeDownloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+    if let file = entry.file {
       try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
     let nsErr = error as NSError

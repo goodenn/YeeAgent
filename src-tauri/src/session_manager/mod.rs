@@ -3383,9 +3383,21 @@ impl SessionManager {
   }
 
   pub async fn load_chat_history(&self, owner: String, before: usize) -> Result<Vec<GroupChatMessage>, String> {
-    let directory = self.app_data_dir().await;
-    tokio::task::spawn_blocking(move || AccountStorage::history(&directory, &owner, before))
-      .await.map_err(|error| format!("读取历史消息失败：{error}"))?
+    let directory = {
+      let locked = self.inner.lock().await;
+      if !locked.storage.history_starts().get(&owner).is_some_and(|start| before > 0 && before <= *start) {
+        return Err("当前会话已变更，请重新加载".to_string());
+      }
+      locked.app_data_dir.clone()
+    };
+    let query_owner = owner.clone();
+    let page = tokio::task::spawn_blocking(move || AccountStorage::history(&directory, &query_owner, before))
+      .await.map_err(|error| format!("读取历史消息失败：{error}"))??;
+    let locked = self.inner.lock().await;
+    if !locked.storage.history_starts().get(&owner).is_some_and(|start| before <= *start) {
+      return Err("当前会话已删除或变更，请重新加载".to_string());
+    }
+    Ok(page)
   }
 
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {

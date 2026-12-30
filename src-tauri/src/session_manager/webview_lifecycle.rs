@@ -4110,6 +4110,7 @@ impl SessionManager {
       uuid: account.uuid.clone(),
       alias: account.alias.clone(),
       auto_alias: account.auto_alias,
+      expected_email: account.account_email.clone(),
       entry_url: target_entry_url,
       allowed_hosts: spec.allowed_hosts,
       proxy_url: resolved_mobile_proxy,
@@ -4383,7 +4384,7 @@ impl SessionManager {
         let Some(norm_uuid) = normalize_uuid(&uuid) else {
           return;
         };
-        let _ = switch_seq;
+        if self.current_seq.load(Ordering::SeqCst) != switch_seq { return; }
         let parsed_detail = quota_detail_json
           .as_deref()
           .and_then(|s| serde_json::from_str::<QuotaDetail>(s).ok());
@@ -4630,7 +4631,7 @@ impl SessionManager {
         switch_seq,
         view_instance_id,
       } => {
-        let _ = switch_seq;
+        if self.current_seq.load(Ordering::SeqCst) != switch_seq { return; }
         let Some(pid) = ProviderId::parse(&provider_id) else {
           return;
         };
@@ -5712,6 +5713,11 @@ impl SessionManager {
     view_instance_id: u64,
     reason: &str,
   ) {
+    #[cfg(target_os = "ios")]
+    {
+      let locked = self.inner.lock().await;
+      if !Self::is_view_instance_valid(&locked, &key, view_instance_id) { return; }
+    }
     self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
     self.invalidate_sync_cookie_cache(&base_account_key(&key));
     if key.provider_id.is_cue() {

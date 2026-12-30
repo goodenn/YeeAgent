@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YeeAgent Profile Isolation Lab</title>
+<style>body{font:16px system-ui;max-width:36rem;margin:2rem auto;padding:0 1rem;line-height:1.6}button,a{display:inline-block;margin:.3rem;padding:.5rem}pre{background:#eef1f4;padding:1rem;white-space:pre-wrap;border-radius:.5rem}</style>
+<h1>YeeAgent Profile Isolation Lab</h1>
+<p>Disposable dummy values only. Do not input real credentials.</p>
+<button onclick="writeProfile('A').then(show)">Set A</button>
+<button onclick="writeProfile('B').then(show)">Set B</button>
+<button onclick="show()">Read profile</button>
+<button onclick="clearProfile().then(show)">Clear dummy data</button>
+<p><a href="/popup" target="_blank">Open same-profile popup</a> <a href="/challenge">HTTP 403 fixture</a> <a href="/limited">HTTP 429 fixture</a></p>
+<pre id="out">Loading…</pre>
+<script>
+const label = "yeeagent_fixture";
+function db() {
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(label,1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("profile");
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=()=>reject(req.error);
+  });
+}
+async function writeProfile(value) {
+  if (!["A","B"].includes(value)) throw new Error("Only dummy A/B values permitted");
+  document.cookie=label+"="+value+"; Path=/; SameSite=Strict; Max-Age=3600";
+  localStorage.setItem(label,value);
+  const database=await db();
+  try {
+    await new Promise((resolve,reject)=>{
+      const tx=database.transaction("profile","readwrite");
+      tx.objectStore("profile").put(value,"id");
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+    });
+  } finally { database.close(); }
+  return readProfile();
+}
+async function readProfile() {
+  const database=await db();
+  let indexed;
+  try {
+    indexed=await new Promise((resolve,reject)=>{
+      const tx=database.transaction("profile","readonly");
+      const req=tx.objectStore("profile").get("id");
+      req.onsuccess=()=>resolve(req.result||"");
+      req.onerror=()=>reject(req.error);
+    });
+  } finally {database.close();}
+  const cookie = document.cookie.split("; ").find(x=>x.startsWith(label+"="));
+  return {cookie:cookie?.slice(label.length+1)||"",local:localStorage.getItem(label)||"",indexed};
+}
+async function clearProfile() {
+  document.cookie=label+"=; Path=/; Max-Age=0; SameSite=Strict";
+  localStorage.removeItem(label);
+  const database=await db();
+  try {
+    await new Promise((resolve,reject)=>{
+      const tx=database.transaction("profile","readwrite");
+      tx.objectStore("profile").clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+    });
+  } finally { database.close(); }
+}
+async function show() {
+ try {document.querySelector("#out").textContent = JSON.stringify(await readProfile(),null,2);}
+ catch(e) {document.querySelector("#out").textContent="ERROR: "+e.message;}
+}
+show();
+</script>

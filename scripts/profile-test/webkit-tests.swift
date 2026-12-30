@@ -1,0 +1,103 @@
+import AppKit
+import Foundation
+import WebKit
+
+enum TestFailure: Error { case timeout, page, assertion(String) }
+
+func waitFor<T>(_ start: (@escaping (Result<T, Error>) -> Void) -> Void) throws -> T {
+  var result: Result<T, Error>?
+  start { result = $0 }
+  let deadline = Date().addingTimeInterval(30)
+  while result == nil && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+  }
+  guard let result else { throw TestFailure.timeout }
+  return try result.get()
+}
+
+final class Loader: NSObject, WKNavigationDelegate {
+  var completion: ((Result<Void, Error>) -> Void)?
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    completion?(.success(())); completion = nil
+  }
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    completion?(.failure(error)); completion = nil
+  }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    completion?(.failure(error)); completion = nil
+  }
+}
+
+@available(macOS 14.0, *)
+func makeProfile(_ id: UUID, url: URL) throws -> WKWebView {
+  let config = WKWebViewConfiguration()
+  config.websiteDataStore = WKWebsiteDataStore(forIdentifier: id)
+  let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
+  let loader = Loader()
+  view.navigationDelegate = loader
+  let _: Void = try waitFor { callback in
+    loader.completion = callback
+    view.load(URLRequest(url: url))
+  }
+  view.navigationDelegate = nil
+  return view
+}
+
+func read(_ view: WKWebView, action: String = "return await readProfile()") throws -> [String: String] {
+  let value: Any = try waitFor { callback in
+    view.callAsyncJavaScript(action, arguments: [:], in: nil, contentWorld: .page, completionHandler: callback)
+  }
+  guard let fields = value as? [String: String] else { throw TestFailure.assertion("Unexpected test data") }
+  return fields
+}
+
+func assertProfile(_ value: [String: String], _ expected: String) throws {
+  guard value == ["cookie": expected, "local": expected, "indexed": expected] else {
+    throw TestFailure.assertion("Storage mismatch in dummy profile")
+  }
+}
+
+@available(macOS 14.0, *)
+func remove(_ id: UUID) throws {
+  let _: Void = try waitFor { callback in
+    WKWebsiteDataStore.remove(forIdentifier: id) { error in
+      if let error { callback(.failure(error)) } else { callback(.success(())) }
+    }
+  }
+}
+
+@main
+struct WebKitTests {
+  static func main() throws {
+    _ = NSApplication.shared
+    let origin = URL(string: "http://127.0.0.1:8765/")!
+    let a = UUID(), b = UUID()
+    defer { try? remove(a); try? remove(b) }
+    try autoreleasepool {
+      let av = try makeProfile(a, url: origin)
+      try assertProfile(read(av), "")
+      try assertProfile(read(av, action: "return await writeProfile('A')"), "A")
+      let bv = try makeProfile(b, url: origin)
+      try assertProfile(read(bv), "")
+      try assertProfile(read(bv, action: "return await writeProfile('B')"), "B")
+      try assertProfile(read(av), "A")
+      try assertProfile(read(bv), "B")
+      let popup = try makeProfile(a, url: origin.appendingPathComponent("popup"))
+      try assertProfile(read(popup), "A")
+    }
+    try autoreleasepool {
+      let reopened = try makeProfile(a, url: origin)
+      try assertProfile(read(reopened), "A")
+    }
+    // Make sure no WKWebView still retains a before requesting removal.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    try remove(a)
+    try autoreleasepool {
+      let reopenedA = try makeProfile(a, url: origin)
+      let reopenedB = try makeProfile(b, url: origin)
+      try assertProfile(read(reopenedA), "")
+      try assertProfile(read(reopenedB), "B")
+    }
+    print("PASS: WebKit macOS dummy A/B storage, same-profile page, reopen, delete A and retain B")
+  }
+}

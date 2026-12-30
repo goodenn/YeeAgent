@@ -741,7 +741,7 @@ async fn post_muse_json_with_retry(
     {
       Ok(resp) => {
         let code = resp.status().as_u16();
-        if matches!(code, 429 | 502 | 503 | 504) && attempt < BACKOFF_MS.len() {
+        if matches!(code, 429 | 502 | 503 | 504) && !(cfg!(target_os = "ios") && code == 429) && attempt < BACKOFF_MS.len() {
           last_err = Some(format!("HTTP {code}"));
           continue;
         }

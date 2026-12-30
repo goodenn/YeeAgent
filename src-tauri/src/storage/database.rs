@@ -720,6 +720,23 @@ impl AccountStorage {
     Ok(())
   }
 
+  /// Cache paths are opaque references to a stored message, not file browsing capabilities.
+  pub fn has_media_reference(&self, safe_name: &str) -> bool {
+    let Some(database) = self.database.as_ref().and_then(|db| db.lock().ok()) else { return false; };
+    let Ok(mut statement) = database.connection.prepare_cached(
+      "SELECT payload FROM messages WHERE instr(payload, ?1) > 0"
+    ) else { return false; };
+    let Ok(mut rows) = statement.query([safe_name]) else { return false; };
+    while let Ok(Some(row)) = rows.next() {
+      let Ok(payload) = row.get::<_, String>(0) else { continue; };
+      let Ok(message) = serde_json::from_str::<GroupChatMessage>(&payload) else { continue; };
+      if message.media.iter().any(|m| m.local_path.as_deref().map(str::trim) == Some(safe_name)) {
+        return true;
+      }
+    }
+    false
+  }
+
   pub fn find_sync_blob_sha256(&self, safe_name: &str) -> Option<String> {
     let database = self.database.as_ref()?.lock().ok()?;
     let mut statement = database

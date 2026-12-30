@@ -31,3 +31,28 @@ supported signing method. GitHub runner is not an iPhone: physical-device checks
    update calls. Explicitly configure a test sync endpoint, verify user-initiated sync only.
 6. Test actual permitted service login separately. The automated IPA archive check alone
    does not certify runtime isolation, service compatibility, or installation.
+
+## YeeAgent 0.9.19 — profile privacy update (derived from upstream 0.9.18)
+- iOS 17+ reads the persistent WebKit profile directly; no automatic recovery from legacy JSON cookies.
+  The duplicate is removed on open/import/delete. A profile with no live cookies must sign in again.
+- Profile UUID, switch sequence and view instance guard native callbacks; popup must share the same
+  WebKit store, and delayed downloads are discarded or saved under the originating profile.
+  Files explicitly downloaded are user-owned exports and remain in Downloads/<profile UUID>.
+- Native protocol reads validate the registered provider/UUID; no iOS read from desktop Cookie cache.
+  Missing, conflicted, deleted or safety-paused profiles do not supply credentials. iOS does not
+  automatically try another protocol account after an auth/restriction failure.
+- A strong identity mismatch, HTTP 403/429 or a visible security prompt pauses automatic checks and
+  credential reads; manually review and explicitly reload. If a service does not expose a reliable
+  signed-in identity, no claim of identity validation is made. Group conversations explicitly shared
+  by the user are not treated as private, separate chats.
+- No fingerprint-spoofing, account warming, or limit-avoidance features were added.
+
+### Local dummy acceptance tool
+Run python3 scripts/profile-test/server.py on a Mac to serve a disposable loopback fixture.
+For iPhone on your own LAN, provide --bind <LAN-IP> --cert <trusted-cert> --key <key>;
+add the HTTPS fixture as a custom website with two dummy Profiles. Do not use real credentials.
+Set A, set B, switch, reopen, open popup, clear/delete A, verify B's cookie, localStorage and
+IndexedDB remain B. Try the fixture's HTTP 403/429; verify no credential export or automatic retry
+and check the user-visible pause. Exercise a delayed callback and close/reopen on the phone.
+CI tests the pure safety policy and macOS WebKit A/B storage against the loopback fixture; it
+does not substitute for iOS 17.0 hardware tests or prove all provider-specific response handling.
