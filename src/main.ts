@@ -27,7 +27,10 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
 
+const YEEAGENT_PRIVATE_BUILD = true;
+
 function trackFeature(feature: string): void {
+  if (YEEAGENT_PRIVATE_BUILD) return;
   const clean = feature.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "_").slice(0, 64);
   if (!clean) return;
   void invoke("record_telemetry_feature", { feature: clean }).catch(() => {});
@@ -2664,7 +2667,7 @@ const ICON_PANEL_RIGHT_OPEN = `<svg width="15" height="15" viewBox="0 0 24 24" f
 const ICON_PANEL_RIGHT_CLOSE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="15" y1="3" x2="15" y2="21"/><polyline points="10 9 13 12 10 15"/></svg>`;
 const ICON_CHEVRON_DOWN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 const ICON_CHEVRON_RIGHT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`;
-const PROJECT_GITHUB_URL = "https://github.com/ldjx7/multi-agent-account-manager";
+const PROJECT_GITHUB_URL = "https://github.com/goodenn/YeeAgent";
 const ICON_GITHUB = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>`;
 const ICON_WIN_MIN = `<svg width="10" height="10" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4"><line x1="2" y1="6" x2="10" y2="6"/></svg>`;
 const ICON_WIN_MAX = `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.5" y="2.5" width="7" height="7" rx="0.8"/></svg>`;
@@ -3223,7 +3226,7 @@ let busy = false;
 let viewMode: "provider" | "groups" = "provider";
 let mobileGroupListOpen = false;
 type MobileTab = "messages" | "contacts" | "me";
-let mobileTab: MobileTab = "messages";
+let mobileTab: MobileTab = "contacts";
 let mobileQuickMenuOpen = false;
 let mobileContactQuery = "";
 let mobileMessagesQuery = "";
@@ -5147,6 +5150,7 @@ function getGlobalUnreadBadgeCount(): number {
 }
 
 function renderAnnouncementsTopbarBtn(mobile: boolean): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const count = getGlobalUnreadBadgeCount();
   const hasDot = count > 0;
   const id = mobile ? "mobile-announcements-btn" : "topbar-announcements-btn";
@@ -5155,6 +5159,7 @@ function renderAnnouncementsTopbarBtn(mobile: boolean): string {
 }
 
 function renderGlobalNoticeStrip(mode: "desktop" | "mobile"): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const seenAnn = getSeenAnnouncementsSet();
   const bannerAnn = (welfareState.announcements?.items ?? []).find(
     (it) => it.displayMode !== "modal" && !seenAnn.has(announcementToken(it))
@@ -5538,6 +5543,7 @@ function resolveSponsorBannerUrl(sp: SponsorItem, mode: "desktop" | "mobile"): s
 }
 
 function renderSponsorBannerStrip(mode: "desktop" | "mobile"): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const items = getVisibleBannerSponsorsForMode(mode);
   if (items.length === 0) return "";
   if (sponsorBannerIndex >= items.length) sponsorBannerIndex = 0;
@@ -5722,6 +5728,7 @@ function renderSidebarSponsorCardHtml(
 }
 
 function renderDesktopSidebarSponsorZone(): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const items = getVisibleSidebarSponsors();
   if (items.length === 0) return "";
   if (sponsorSidebarIndex >= items.length) sponsorSidebarIndex = 0;
@@ -6114,6 +6121,7 @@ function patchSponsorBannerStripInPlace(): void {
 }
 
 function renderMobileMineSponsorZone(): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const items = getVisibleSidebarSponsors();
   if (items.length === 0) return "";
   const ids = items.map((it) => it.id).join(",");
@@ -6283,6 +6291,7 @@ let welfareRefreshSeq = 0;
 let welfareRefreshInFlight: Promise<void> | null = null;
 
 async function refreshWelfareData(force = false, silent = true): Promise<void> {
+  if (YEEAGENT_PRIVATE_BUILD) return;
   if (welfareRefreshInFlight && !force) {
     return welfareRefreshInFlight;
   }
@@ -6630,6 +6639,7 @@ async function openWelfareModal(preferredTab?: "lottery" | "wins", force = false
 }
 
 function renderSponsorsTopbarChip(): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const entry = getSponsorsEntryDisplay();
   if (!entry) return "";
   const badgeHtml = entry.badge
@@ -6639,6 +6649,7 @@ function renderSponsorsTopbarChip(): string {
 }
 
 function renderWelfareTopbarChip(): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const entry = getWelfareEntryDisplay();
   if (!entry) return "";
   const badgeHtml = entry.badge
@@ -6648,6 +6659,7 @@ function renderWelfareTopbarChip(): string {
 }
 
 function renderMobileWelfareEntry(): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const spEntry = getSponsorsEntryDisplay();
   const wfEntry = getWelfareEntryDisplay();
   const loggedIn = Boolean(snapshot?.cloudAccount?.loggedIn);
@@ -6829,6 +6841,7 @@ function getInlineProxySponsors(slot: InlineProxySponsorSlot): SponsorItem[] {
 }
 
 function renderInlineProxySponsorTabs(slot: InlineProxySponsorSlot): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const items = getInlineProxySponsors(slot);
   if (items.length === 0) return "";
   const st = inlineProxySponsorState[slot];
@@ -6852,6 +6865,7 @@ function renderInlineProxySponsorTabs(slot: InlineProxySponsorSlot): string {
 }
 
 function renderInlineProxySponsorStrip(slot: InlineProxySponsorSlot): string {
+  if (YEEAGENT_PRIVATE_BUILD) return "";
   const items = getInlineProxySponsors(slot);
   if (items.length === 0) return "";
   const st = inlineProxySponsorState[slot];
@@ -7066,7 +7080,7 @@ function bindInlineProxySponsorRoots(): void {
 }
 
 function renderAppLogoSvg(className: string): string {
-  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="${tHtml("叠号")}" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
+  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="YeeAgent" role="img"><rect width="512" height="512" rx="108" fill="#243447"/><path d="M115 143h92l49 93 49-93h92L297 302v79h-82v-79z" fill="#F1F5F9"/><circle cx="381" cy="375" r="36" fill="#66A8E8"/></svg>`;
 }
 
 function normalizeCloudProviderUi(provider?: CloudSyncProvider | null): "self_hosted" | "webdav" {
@@ -11187,6 +11201,13 @@ function sanitizeUpdateResultForEdition(res: UpdateCheckResult): {
 }
 
 async function runCheckForUpdates(silent: boolean): Promise<void> {
+  if (YEEAGENT_PRIVATE_BUILD) {
+    if (!silent) {
+      updateState.error = "YeeAgent 仅通过独立 Github 仓库手动更新。";
+      rerenderPreservingScroll();
+    }
+    return;
+  }
   if (updateState.checking || updateState.installing) return;
   updateState.checking = true;
   if (!silent) {
@@ -11228,6 +11249,7 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
 }
 
 async function maybeAutoCheckForUpdates(): Promise<void> {
+  if (YEEAGENT_PRIVATE_BUILD) return;
   if (updateState.checking || updateState.installing) return;
   const now = Date.now();
   if (updateState.lastCheckedAt === 0) {
@@ -17632,7 +17654,7 @@ function renderAccountRowHtml(
   const rowClass = [
     "account-row",
     hasDetail ? "has-detail" : "",
-    active ? "active" : "",
+    active ? "active yee-current-account" : "",
     switching ? "switching" : "",
     isLoggedOut ? "logged-out" : "",
     hasPageError ? "has-page-error" : "",
@@ -17677,6 +17699,7 @@ function renderAccountRowHtml(
         <div class="account-meta">
           <div class="account-alias-row">
             <span class="account-alias" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+            ${isMobile && active ? `<span class="yee-current-label">${tHtml("当前账号")}</span>` : ""}
             ${proxyBadgeHtml}
             ${!isMobile ? `${lightweightBadgeHtml}${shortcutHint}${timezoneBadgeHtml}${ipRiskBadgeHtml}${alertBadgeHtml}` : ""}
           </div>
@@ -18107,7 +18130,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">${tHtml("叠号")}</div>
+      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">${tHtml("对话")}</span></div>
       <div class="mobile-im-header-actions">
         ${renderAnnouncementsTopbarBtn(true)}
         <button id="mobile-chat-multiselect-btn" class="ghost-icon-btn ${chatMultiSelectMode ? "active" : ""}" type="button" title="${tHtml("多选管理")}" aria-label="${tHtml("多选管理")}">${ICON_MULTI_SELECT}</button>
@@ -18380,7 +18403,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">${tHtml("联系人")}</div>
+      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">账号</span></div>
       <div class="mobile-im-header-actions">
         <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
       </div>
@@ -18404,60 +18427,24 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
 }
 
 function renderMobileMeTab(state: ManagerSnapshot): string {
-  const hasUpdate = Boolean(updateState.result?.hasUpdate);
   const supportsPool = supportsAccountProxy(state.platform);
   const poolCount = (state.proxyPools ?? []).length;
   const extCount = (state.externalAgents ?? []).length;
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">${tHtml("我")}</div>
+      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">设置</span></div>
     </div>
     <div class="mobile-im-scroll">
       <div class="me-scroll-content">
-        ${(() => {
-          const acct = state.cloudAccount;
-          const loggedIn = Boolean(acct?.loggedIn);
-          const acctName = acct?.username?.trim() || "";
-          const initial = acctName ? acctName[0].toUpperCase() : "D";
-          const isPro = isEffectiveAccountPro(state);
-          const showProUi = shouldShowProAccountUi(state);
-          const expMs = acct?.planExpiresAtMs || proLicenseStatus?.expiresAtMs || 0;
-          const expLabel = formatAccountExpiryLabel(expMs);
-          if (!loggedIn) {
-            return `
-              <button id="open-account-btn" class="me-profile-card is-clickable" type="button">
-                ${renderAppLogoSvg("me-profile-logo")}
-                <div class="me-profile-meta">
-                  <div class="me-profile-name">${tHtml("登录 / 注册叠号账号")}</div>
-                  <div class="me-profile-sub">${tHtml(showProUi ? "{0} 个账号 · {1} 个群聊 · 多端同步与会员权益" : "{0} 个账号 · {1} 个群聊 · 多端云同步与设备管理", state.accounts.length, state.groupChats.length)}</div>
-                </div>
-                <span class="me-login-cta">${tHtml("登录")}</span>
-              </button>
-            `;
-          }
-          return `
-            <button id="open-account-btn" class="me-profile-card is-clickable" type="button">
-              <div class="me-profile-avatar">${escapeHtml(initial)}</div>
-              <div class="me-profile-meta">
-                <div class="me-profile-title-row">
-                  <span class="me-profile-name">${escapeHtml(acctName)}</span>
-                  ${
-                    showProUi
-                      ? `<span class="account-pro-badge ${isPro ? "is-pro" : "is-free"}">${isPro ? "PRO" : tHtml("免费版")}</span>`
-                      : ""
-                  }
-                </div>
-                <div class="me-profile-sub">${
-                  showProUi && isPro && expLabel
-                    ? tHtml("Pro 到期：{0} · {1} 个 AI 账号", expLabel, state.accounts.length)
-                    : tHtml("{0} · {1} 个账号 · {2} 个群聊", acct?.isOfficial ? t("官方服务") : t("自建服务"), state.accounts.length, state.groupChats.length)
-                }</div>
-              </div>
-              <span class="me-cell-arrow">›</span>
-            </button>
-          `;
-        })()}
+        <div class="me-profile-card yee-local-profile">
+          ${renderAppLogoSvg("me-profile-logo")}
+          <div class="me-profile-meta">
+            <div class="me-profile-name">YeeAgent</div>
+            <div class="me-profile-sub">本地账号管理 · ${state.accounts.length} 个账号 · ${state.groupChats.length} 个群聊</div>
+            <div class="yee-privacy-label">社区版 · 无广告 · 无遥测</div>
+          </div>
+        </div>
 
         ${renderMobileMineSponsorZone()}
 
@@ -18594,19 +18581,11 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-val">${themeLabel(themeMode)}</span>
             <span class="me-cell-arrow">›</span>
           </button>
-          <button id="check-update-btn" class="me-cell" type="button">
-            <span class="me-cell-icon">${ICON_UPDATE}</span>
-            <span class="me-cell-main">
-              <span class="me-cell-label">${tHtml("检查更新")}</span>
-            </span>
-            ${hasUpdate ? `<span class="me-update-badge">v${escapeHtml(updateState.result!.latestVersion)}</span>` : ""}
-            <span class="me-cell-arrow">›</span>
-          </button>
           <button id="github-btn" class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_GITHUB}</span>
             <span class="me-cell-main">
               <span class="me-cell-label">GitHub</span>
-              <span class="me-cell-sub">github.com/ldjx7/multi-agent-account-manager</span>
+              <span class="me-cell-sub">github.com/goodenn/YeeAgent</span>
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
@@ -22196,18 +22175,18 @@ function render(): void {
             <div class="lg-blob lg-blob-3"></div>
           </div>
           <div class="mobile-im-body">${mobileBodyHtml}</div>
-          <nav class="mobile-bottom-nav" data-lg-lens-axis="x" aria-label="${tHtml("主导航")}">
-            <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
-              <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
-              <span class="mobile-nav-label">${tHtml("消息")}</span>
-            </button>
+          <nav class="mobile-bottom-nav" aria-label="${tHtml("主导航")}">
             <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
-              <span class="mobile-nav-label">${tHtml("联系人")}</span>
+              <span class="mobile-nav-label">账号</span>
+            </button>
+            <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
+              <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
+              <span class="mobile-nav-label">对话</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
-              <span class="mobile-nav-label">${tHtml("我")}</span>
+              <span class="mobile-nav-label">设置</span>
             </button>
           </nav>
           ${renderDesktopNoticeToast(snapshot)}

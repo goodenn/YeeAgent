@@ -17,7 +17,7 @@ const MAX_RING_LINES: usize = 600;
 const MAX_LINE_CHARS: usize = 600;
 const MAX_FEATURE_MAP_KEYS: usize = 128;
 
-static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(true);
+static TELEMETRY_ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: OnceLock<ObservabilityState> = OnceLock::new();
 static PANIC_HOOK_ONCE: Once = Once::new();
 
@@ -461,15 +461,21 @@ pub fn get_install_id() -> String {
     .unwrap_or_else(|| daily_rotating_telemetry_id("uninitialized", now_ms()))
 }
 
-pub fn set_telemetry_enabled(enabled: bool) {
-  TELEMETRY_ENABLED.store(enabled, Ordering::Relaxed);
-  if !enabled {
+pub fn set_telemetry_enabled(_enabled: bool) {
+  TELEMETRY_ENABLED.store(false, Ordering::Relaxed);
+  {
     if let Some(st) = STATE.get() {
       if let Ok(mut map) = st.feature_counts.lock() {
         map.clear();
       }
     }
   }
+}
+
+#[test]
+fn yeeagent_cannot_enable_telemetry() {
+  set_telemetry_enabled(true);
+  assert!(!is_telemetry_enabled());
 }
 
 pub fn is_telemetry_enabled() -> bool {

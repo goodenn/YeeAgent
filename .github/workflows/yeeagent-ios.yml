@@ -1,0 +1,61 @@
+name: YeeAgent iOS (Community)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['yeeagent/ios-community', 'yeeagent-ios']
+    paths-ignore: ['**.md']
+permissions:
+  contents: read
+concurrency:
+  group: yeeagent-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 70
+    env:
+      DIEHAO_EDITION: community
+      DIEHAO_SERVER_URL: ''
+      DIEHAO_PRO_PUBLIC_KEY_B64: ''
+      MAAM_RELAY_URL: ''
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: src-tauri/mobile-sing-box/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - name: Verify community sources
+        run: |
+          test ! -e src-tauri/src/extensions_local/mod.rs
+          test -z "$DIEHAO_SERVER_URL$DIEHAO_PRO_PUBLIC_KEY_B64$MAAM_RELAY_URL"
+          xcodebuild -version
+          for pkg in xcodegen libimobiledevice cocoapods; do
+            brew list "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+      - run: npm ci
+      - name: Build unsigned IPA
+        run: bash scripts/build-ios-ipa.sh
+      - name: Check archive and produce hash
+        run: |
+          python3 scripts/verify-yeeagent-ipa.py src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
+          cd src-tauri/target/ios
+          shasum -a 256 YeeAgent-ios-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: YeeAgent-ios-unsigned
+          path: |
+            src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
+            src-tauri/target/ios/SHA256SUMS.txt
+          if-no-files-found: error

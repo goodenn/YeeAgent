@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-pub const APP_TITLE: &str = "叠号";
+pub const APP_TITLE: &str = "YeeAgent";
 const MAX_GROUP_MEMBERS: usize = 30;
 const BROWSER_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
@@ -1251,7 +1251,8 @@ impl SessionManager {
   pub fn new(app_data_dir: PathBuf) -> Self {
     crate::observability::init(app_data_dir.clone());
     let mut loaded = load_or_migrate_store(&app_data_dir.join("accounts.json"));
-    crate::observability::set_telemetry_enabled(loaded.store.settings.telemetry_enabled);
+    loaded.store.settings.telemetry_enabled = false;
+    crate::observability::set_telemetry_enabled(false);
     crate::observability::log_event(
       "INFO",
       "app",

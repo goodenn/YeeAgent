@@ -7,23 +7,17 @@ use tauri::Emitter;
 use url::Url;
 
 const LATEST_MANIFEST_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest.json";
+  "https://github.com/goodenn/YeeAgent/releases/latest/download/latest.json";
 const LATEST_COMMUNITY_MANIFEST_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest-community.json";
+  "https://github.com/goodenn/YeeAgent/releases/latest/download/latest-community.json";
 const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases/latest";
+  "https://api.github.com/repos/goodenn/YeeAgent/releases/latest";
 const GITHUB_RELEASES_LIST_API_URL: &str =
-  "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases?per_page=20";
+  "https://api.github.com/repos/goodenn/YeeAgent/releases?per_page=20";
 const RELEASES_PAGE_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases";
-const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
-  Some(v) => v,
-  None => "",
-};
-const RAW_EDITION: &str = match option_env!("DIEHAO_EDITION") {
-  Some(v) => v,
-  None => "",
-};
+  "https://github.com/goodenn/YeeAgent/releases";
+const RAW_SERVER_URL: &str = ""; // YeeAgent: no upstream service.
+const RAW_EDITION: &str = "community";
 
 pub fn current_edition() -> &'static str {
   let raw = RAW_EDITION.trim();

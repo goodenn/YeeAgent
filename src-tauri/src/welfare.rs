@@ -531,16 +531,15 @@ fn is_allowed_server_base(raw: &str) -> Option<String> {
   }
 }
 
-pub fn resolve_welfare_base_url(fallback_url: Option<&str>) -> Option<(String, bool)> {
-  if let Some(official) = crate::self_hosted_sync::official_server_url() {
-    if let Some(clean) = is_allowed_server_base(&official) {
-      return Some((clean, true));
-    }
-  }
-  if let Some(fb) = fallback_url.and_then(is_allowed_server_base) {
-    return Some((fb, false));
-  }
+// Community privacy: marketing endpoints are disabled even for self-hosted sync.
+pub fn resolve_welfare_base_url(_fallback_url: Option<&str>) -> Option<(String, bool)> {
   None
+}
+
+#[test]
+fn yeeagent_marketing_is_disabled() {
+  assert!(resolve_welfare_base_url(None).is_none());
+  assert!(resolve_welfare_base_url(Some("https://example.invalid")).is_none());
 }
 
 fn resolve_same_origin_token<'a>(

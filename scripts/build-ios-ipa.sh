@@ -2,7 +2,7 @@
 set -euo pipefail
 
 unset HOMEBREW_ASK
-export IPHONEOS_DEPLOYMENT_TARGET="16.0"
+export IPHONEOS_DEPLOYMENT_TARGET="17.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -65,11 +65,12 @@ for sdk_dep in ("CoreFoundation.framework", "SystemConfiguration.framework", "li
         if anchor in text:
             text = text.replace(anchor, f"{anchor}      {dep_line}\n", 1)
 
-text = text.replace("      PRODUCT_NAME: 叠号\n", "      PRODUCT_NAME: AccountManager\n")
+text = re.sub(r"(?m)^(\s*PRODUCT_NAME:\s*).*$", r"\1YeeAgent", text)
+text = re.sub(r"(?m)^(\s*CFBundleDisplayName:\s*).*$", r"\1YeeAgent", text)
 if "        CFBundleDisplayName:" not in text:
     text = text.replace(
         "        LSRequiresIPhoneOS: true\n",
-        "        CFBundleDisplayName: 叠号\n        LSRequiresIPhoneOS: true\n",
+        "        CFBundleDisplayName: YeeAgent\n        LSRequiresIPhoneOS: true\n",
         1,
     )
 if "        CFBundleDevelopmentRegion:" not in text:
@@ -166,7 +167,7 @@ BUILD_DIR="$OUT_DIR/Build"
 SYM_DIR="$OUT_DIR/Sym"
 OBJ_DIR="$OUT_DIR/Obj"
 PAYLOAD_DIR="$OUT_DIR/Payload"
-IPA_PATH="$OUT_DIR/account-manager-ios-unsigned.ipa"
+IPA_PATH="$OUT_DIR/YeeAgent-ios-unsigned.ipa"
 
 rm -rf "$BUILD_DIR" "$PAYLOAD_DIR" "$IPA_PATH"
 mkdir -p "$BUILD_DIR" "$SYM_DIR" "$OBJ_DIR"
@@ -185,7 +186,7 @@ SKIP_TAURI_XCODE_SCRIPT=1 xcodebuild \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
   DEVELOPMENT_TEAM="" \
-  IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+  IPHONEOS_DEPLOYMENT_TARGET=17.0 \
   build
 
 APP_PATH="$(find "$BUILD_DIR" -maxdepth 1 -name '*.app' -print -quit)"
@@ -204,6 +205,10 @@ if [ ! -f "$APP_PATH/Assets.car" ] && [ ! -f "$APP_PATH/AppIcon60x60@2x.png" ]; 
   echo "构建产物缺少 AppIcon（未生成 Assets.car 且无兜底 PNG）" >&2
   exit 1
 fi
+if [[ "$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")" != "com.yeenexus.yeeagent" ]]; then
+  echo "Bundle ID mismatch; regenerate the isolated Xcode project." >&2
+  exit 1
+fi
 if ! plutil -p "$APP_PATH/Info.plist" | grep -q "CFBundleIcons"; then
   echo "构建产物 Info.plist 缺少 CFBundleIcons" >&2
   exit 1
@@ -216,7 +221,7 @@ rm -rf "$PAYLOAD_DIR/$APP_BASENAME/_CodeSignature"
 
 (
   cd "$OUT_DIR"
-  zip -qry "account-manager-ios-unsigned.ipa" "Payload"
+  zip -qry "YeeAgent-ios-unsigned.ipa" "Payload"
 )
 rm -rf "$PAYLOAD_DIR"
 

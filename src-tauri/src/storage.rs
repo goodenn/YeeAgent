@@ -782,7 +782,7 @@ pub struct AppSettings {
   pub minimize_to_tray: bool,
   #[serde(default)]
   pub prevent_sleep: bool,
-  #[serde(default = "default_true")]
+  #[serde(default)]
   pub telemetry_enabled: bool,
   #[serde(default)]
   pub telemetry_consent_version: u8,
@@ -869,7 +869,7 @@ impl Default for AppSettings {
     Self {
       minimize_to_tray: true,
       prevent_sleep: false,
-      telemetry_enabled: true,
+      telemetry_enabled: false,
       telemetry_consent_version: CURRENT_TELEMETRY_CONSENT_VERSION,
       global_shortcut: default_global_shortcut(),
       ui_zoom_percent: default_ui_zoom_percent(),
@@ -2506,7 +2506,8 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       .or_else(|| settings_obj.get("telemetry_enabled"))
       .and_then(|v| v.as_bool())
     {
-      settings.telemetry_enabled = telemetry_enabled;
+      let _ = telemetry_enabled;
+      settings.telemetry_enabled = false;
     }
     let raw_consent_ver = settings_obj
       .get("telemetryConsentVersion")
@@ -4879,10 +4880,10 @@ mod tests {
   }
 
   #[test]
-  fn telemetry_defaults_on_and_respects_user_toggle() {
+  fn telemetry_defaults_off_and_import_cannot_enable() {
     use super::{AppSettings, CURRENT_TELEMETRY_CONSENT_VERSION};
     let defaults = AppSettings::default();
-    assert!(defaults.telemetry_enabled);
+    assert!(!defaults.telemetry_enabled);
     assert_eq!(defaults.telemetry_consent_version, CURRENT_TELEMETRY_CONSENT_VERSION);
 
     let legacy_omitted = serde_json::json!({
@@ -4890,7 +4891,7 @@ mod tests {
       "settings": {}
     });
     let (migrated_omitted, _) = migrate_from_value(legacy_omitted).expect("migrate legacy omitted telemetry");
-    assert!(migrated_omitted.settings.telemetry_enabled);
+    assert!(!migrated_omitted.settings.telemetry_enabled);
     assert_eq!(
       migrated_omitted.settings.telemetry_consent_version,
       CURRENT_TELEMETRY_CONSENT_VERSION
@@ -4901,7 +4902,7 @@ mod tests {
       "settings": { "telemetryEnabled": true }
     });
     let (migrated_legacy_on, _) = migrate_from_value(legacy_on).expect("migrate legacy telemetry on");
-    assert!(migrated_legacy_on.settings.telemetry_enabled);
+    assert!(!migrated_legacy_on.settings.telemetry_enabled);
     assert_eq!(
       migrated_legacy_on.settings.telemetry_consent_version,
       CURRENT_TELEMETRY_CONSENT_VERSION
