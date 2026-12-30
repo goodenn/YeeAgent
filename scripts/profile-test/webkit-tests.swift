@@ -51,9 +51,11 @@ func read(_ view: WKWebView, action: String = "return await readProfile()") thro
   return fields
 }
 
-func assertProfile(_ value: [String: String], _ expected: String) throws {
+func assertProfile(_ value: [String: String], _ expected: String, _ stage: String) throws {
+  let detail = "\(stage): expected \(expected.debugDescription), observed \(value)"
+  FileHandle.standardError.write(Data((detail + "\n").utf8))
   guard value == ["cookie": expected, "local": expected, "indexed": expected] else {
-    throw TestFailure.assertion("Storage mismatch in dummy profile")
+    throw TestFailure.assertion(detail)
   }
 }
 
@@ -75,19 +77,19 @@ struct WebKitTests {
     defer { try? remove(a); try? remove(b) }
     try autoreleasepool {
       let av = try makeProfile(a, url: origin)
-      try assertProfile(read(av), "")
-      try assertProfile(read(av, action: "return await writeProfile('A')"), "A")
+      try assertProfile(read(av), "", "A fresh")
+      try assertProfile(read(av, action: "return await writeProfile('A')"), "A", "A write")
       let bv = try makeProfile(b, url: origin)
-      try assertProfile(read(bv), "")
-      try assertProfile(read(bv, action: "return await writeProfile('B')"), "B")
-      try assertProfile(read(av), "A")
-      try assertProfile(read(bv), "B")
+      try assertProfile(read(bv), "", "B fresh")
+      try assertProfile(read(bv, action: "return await writeProfile('B')"), "B", "B write")
+      try assertProfile(read(av), "A", "A after B write")
+      try assertProfile(read(bv), "B", "B after A read")
       let popup = try makeProfile(a, url: origin.appendingPathComponent("popup"))
-      try assertProfile(read(popup), "A")
+      try assertProfile(read(popup), "A", "same profile second page")
     }
     try autoreleasepool {
       let reopened = try makeProfile(a, url: origin)
-      try assertProfile(read(reopened), "A")
+      try assertProfile(read(reopened), "A", "A reopened")
     }
     // Make sure no WKWebView still retains a before requesting removal.
     RunLoop.main.run(until: Date().addingTimeInterval(0.5))
@@ -95,8 +97,8 @@ struct WebKitTests {
     try autoreleasepool {
       let reopenedA = try makeProfile(a, url: origin)
       let reopenedB = try makeProfile(b, url: origin)
-      try assertProfile(read(reopenedA), "")
-      try assertProfile(read(reopenedB), "B")
+      try assertProfile(read(reopenedA), "", "A deleted and reopened")
+      try assertProfile(read(reopenedB), "B", "B preserved after A deletion")
     }
     print("PASS: WebKit macOS dummy A/B storage, same-profile page, reopen, delete A and retain B")
   }
