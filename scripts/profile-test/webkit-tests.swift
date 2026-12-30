@@ -33,6 +33,9 @@ func makeProfile(_ id: UUID, url: URL) throws -> WKWebView {
   let config = WKWebViewConfiguration()
   config.websiteDataStore = WKWebsiteDataStore(forIdentifier: id)
   let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
+  guard config.websiteDataStore.identifier == id, config.websiteDataStore.isPersistent else {
+    throw TestFailure.assertion("Test attempted to use unexpected or non-persistent store")
+  }
   let loader = Loader()
   view.navigationDelegate = loader
   let _: Void = try waitFor { callback in
@@ -86,10 +89,15 @@ struct WebKitTests {
       try assertProfile(read(bv), "B", "B after A read")
       let popup = try makeProfile(a, url: origin.appendingPathComponent("popup"))
       try assertProfile(read(popup), "A", "same profile second page")
+      // WebKit saves persistent cookies asynchronously. Allow the network process
+      // time to persist the website-written cookies before releasing any views.
+      RunLoop.main.run(until: Date().addingTimeInterval(10))
     }
     try autoreleasepool {
       let reopened = try makeProfile(a, url: origin)
       try assertProfile(read(reopened), "A", "A reopened")
+      let reopenedB = try makeProfile(b, url: origin)
+      try assertProfile(read(reopenedB), "B", "B reopened before A deletion")
     }
     // Make sure no WKWebView still retains a before requesting removal.
     RunLoop.main.run(until: Date().addingTimeInterval(0.5))
