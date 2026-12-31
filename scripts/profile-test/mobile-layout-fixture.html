@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh-CN" data-platform="ios"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="../../src/styles.css">
-<style>body{margin:0} .fixture{width:100%;height:auto;min-height:100vh;padding:12px;box-sizing:border-box} .fixture>.modal-card{width:100%;height:auto;max-height:none} .fixture .settings-tab-body{overflow:visible}</style>
+<style>body{margin:0} .fixture{width:100%;height:auto;min-height:100vh;padding:12px;box-sizing:border-box} .fixture>.modal-card{width:100%;height:auto;max-height:none}</style>
 </head><body><main class="wx-mobile fixture">
 <div class="modal-card settings-modal-card"><div class="settings-tab-body">
 <div class="appearance-section"><div class="appearance-row-head"><div><div class="appearance-title">消息列表排序</div><div class="appearance-sub">有新消息自动跳到最上方；置顶会话始终优先</div></div>
@@ -21,6 +21,6 @@ if(innerWidth<=640){
  if(new Set([...range.getClientRects()].map(x=>Math.round(x.top))).size!==1)errors.push('short alias wrap');
  if(getComputedStyle(document.querySelector('.dash-table tbody tr:last-child')).display!=='grid')errors.push('dashboard not responsive');
 }
-for(const el of document.querySelectorAll('.modal-card,.dash-table-wrap,.dash-table td,.appearance-row-head,.setting-row')){if(el.scrollWidth>el.clientWidth+2)errors.push('overflow '+el.className);}
+for(const el of document.querySelectorAll('.modal-card,.settings-tab-body,.appearance-section,.appearance-seg,.dash-table-wrap,.dash-table td,.appearance-row-head,.setting-row')){if(el.scrollWidth>el.clientWidth+2)errors.push('overflow '+el.className+' '+el.scrollWidth+'/'+el.clientWidth+' children '+[...el.children].map(x=>x.className+':'+Math.round(x.getBoundingClientRect().width)).join(','));}
 document.querySelector('#result').textContent=errors.length?'FAIL '+errors.join('; '):'PASS layout '+innerWidth;
 </script></body></html>

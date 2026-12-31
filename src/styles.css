@@ -21110,6 +21110,11 @@ html[data-theme="dark"] .pool-warn-hint {
 
 /* YeeAgent mobile layout: don't squeeze desktop columns or short labels into a phone. */
 .wx-mobile .modal-card { min-width: 0; box-sizing: border-box; }
+.wx-mobile .settings-modal-card .settings-tab-body { width: 100%; min-width: 0; max-width: 100%; margin-inline: 0; padding-inline: 0; scrollbar-gutter: auto; }
+.wx-mobile .settings-tab-body > *,
+.wx-mobile .appearance-section,
+.wx-mobile .appearance-row-head,
+.wx-mobile .setting-row { min-width: 0; max-width: 100%; }
 .wx-mobile .appearance-row-head { flex-wrap: wrap; align-items: flex-start; }
 .wx-mobile .appearance-row-head > :first-child { flex: 1 1 180px; min-width: 0; }
 .wx-mobile .appearance-seg { max-width: 100%; flex: 0 1 auto; flex-wrap: wrap; }
