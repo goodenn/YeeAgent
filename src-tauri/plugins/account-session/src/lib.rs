@@ -111,6 +111,14 @@ pub enum MobileSessionEvent {
     message: String,
   },
   #[serde(rename_all = "camelCase")]
+  ProfileCheck {
+    provider_id: String,
+    uuid: String,
+    switch_seq: u64,
+    view_instance_id: u64,
+    paused: bool,
+  },
+  #[serde(rename_all = "camelCase")]
   SessionLoggedOut {
     provider_id: String,
     uuid: String,

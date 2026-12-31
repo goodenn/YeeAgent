@@ -4627,7 +4627,7 @@ function resolveAccountPresence(
   label: string;
   resetText: string;
 } {
-  const pageError = findAccountPageError(state, acc);
+  const pageError = findAccountPageError(state, acc); if (pageError === "自动检查暂停") return {state:"offline",label:t("自动检查暂停"), resetText:""};
   if (isCustomProviderId(acc.providerId)) {
     if (pageError) {
       return {
@@ -17044,7 +17044,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                             !isCustom && acc.authState === "logged_out"
                               ? t("已失效")
                               : err
-                                ? t("状态异常")
+                                ? t(err === "自动检查暂停" ? "自动检查暂停" : "状态异常")
                                 : pres.state === "limited"
                                   ? t("已限额")
                                   : isCustom
@@ -18659,7 +18659,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">账号</span></div>
+      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">${tHtml("账号")}</span></div>
       <div class="mobile-im-header-actions">
         <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
       </div>
@@ -18684,12 +18684,12 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
 
 function renderPlatformVisibility(state: ManagerSnapshot): string {
   const hidden = new Set(state.settings.hiddenProviderIds ?? []);
-  return `<div class="me-section-title">平台管理</div><div class="me-section yee-platform-management"><p class="yee-platform-tip">隐藏平台会停用新增登录和打开账号，已有账号数据不会删除。</p>
+  return `<div class="me-section-title">${tHtml("平台管理")}</div><div class="me-section yee-platform-management"><p class="yee-platform-tip">${tHtml("隐藏平台会停用新增登录和打开账号，已有账号数据不会删除。")}</p>
   ${state.providers.map(p => {
     const unsupported = !p.isCustom && UNSUPPORTED_BUILTIN_PROVIDER_IDS.has(p.id);
     const isHidden = hidden.has(p.id) || unsupported;
     const unavailable = unsupported || (!p.enabled && !isHidden);
-    return `<label class="me-cell yee-platform-row"><span class="me-cell-icon">${renderProviderLogo(p, "mobile-quick-logo")}</span><span class="me-cell-main"><span class="me-cell-label">${escapeHtml(localizeProviderShortName(p))}</span><span class="me-cell-sub">${unavailable ? "暂未支持" : (isHidden ? "已隐藏" : "已显示")}</span></span><input type="checkbox" data-yee-platform-visible="${escapeHtml(p.id)}" ${isHidden || unavailable ? "" : "checked"} ${unavailable ? "disabled" : ""} aria-label="显示 ${escapeHtml(localizeProviderShortName(p))}"></label>`;
+    return `<label class="me-cell yee-platform-row"><span class="me-cell-icon">${renderProviderLogo(p, "mobile-quick-logo")}</span><span class="me-cell-main"><span class="me-cell-label">${escapeHtml(localizeProviderShortName(p))}</span><span class="me-cell-sub">${tHtml(unavailable ? "暂未支持" : (isHidden ? "已隐藏" : "已显示"))}</span></span><input type="checkbox" data-yee-platform-visible="${escapeHtml(p.id)}" ${isHidden || unavailable ? "" : "checked"} ${unavailable ? "disabled" : ""} aria-label="${tHtml("显示平台")} ${escapeHtml(localizeProviderShortName(p))}"></label>`;
   }).join("")}</div>`;
 }
 
@@ -18700,7 +18700,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">设置</span></div>
+      <div class="mobile-im-title">YeeAgent <span class="yee-title-detail">${tHtml("设置")}</span></div>
     </div>
     <div class="mobile-im-scroll">
       <div class="me-scroll-content">
@@ -22571,15 +22571,15 @@ function render(): void {
           <nav class="mobile-bottom-nav" aria-label="${tHtml("主导航")}">
             <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
-              <span class="mobile-nav-label">账号</span>
+              <span class="mobile-nav-label">${tHtml("账号")}</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
-              <span class="mobile-nav-label">对话</span>
+              <span class="mobile-nav-label">${tHtml("对话")}</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
-              <span class="mobile-nav-label">设置</span>
+              <span class="mobile-nav-label">${tHtml("设置")}</span>
             </button>
           </nav>
           ${renderDesktopNoticeToast(snapshot)}
@@ -23809,9 +23809,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     input.addEventListener("change", async () => {
       const providerId = input.dataset.yeePlatformVisible;
       if (!providerId) return;
-      input.disabled = true;
+      const controls = Array.from(document.querySelectorAll<HTMLInputElement>("[data-yee-platform-visible]:enabled"));
+      controls.forEach(ctrl => { ctrl.disabled = true; });
       const ok = await callCommand("set_provider_visibility", { providerId, visible: input.checked });
-      if (!ok) { input.checked = !input.checked; input.disabled = false; }
+      controls.forEach(ctrl => { ctrl.disabled = false; });
+      if (!ok) input.checked = !input.checked;
     });
   });
 

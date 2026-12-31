@@ -519,6 +519,7 @@ pub(crate) struct InnerState {
   account_last_assigned_ms: HashMap<AccountKey, u64>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   account_cooldown_until_ms: HashMap<AccountKey, u64>,
+  paused_profiles: HashSet<AccountKey>,
   account_page_errors: HashMap<AccountKey, String>,
   cookie_identity_hints: HashMap<AccountKey, String>,
   recent_synced_cookie_keys: HashMap<AccountKey, u64>,
@@ -1435,6 +1436,7 @@ impl SessionManager {
         group_channel_last_account: HashMap::new(),
         account_last_assigned_ms: HashMap::new(),
         account_cooldown_until_ms: HashMap::new(),
+        paused_profiles: HashSet::new(),
         account_page_errors: HashMap::new(),
         cookie_identity_hints: HashMap::new(),
         recent_synced_cookie_keys: HashMap::new(),
@@ -2860,14 +2862,14 @@ impl SessionManager {
         .collect();
       providers.sort_by_key(|p| rank.get(p.id.as_str()).copied().unwrap_or(usize::MAX));
     }
-    let account_errors = locked
-      .account_page_errors
-      .iter()
+    let account_errors = locked.paused_profiles.iter().map(|k| AccountPageError {
+      provider_id: k.provider_id.clone(), uuid: k.uuid.clone(), message: "自动检查暂停".to_string(),
+    }).chain(locked.account_page_errors.iter()
       .map(|(k, msg)| AccountPageError {
         provider_id: k.provider_id.clone(),
         uuid: k.uuid.clone(),
         message: msg.clone(),
-      })
+      }))
       .collect::<Vec<_>>();
 
     static SNAPSHOT_STATE_VERSION: std::sync::atomic::AtomicU64 =
@@ -3800,7 +3802,7 @@ impl SessionManager {
           locked.persist_or_notify(MessageWrites::Unchanged);
           locked.notice = Some("上次记录的账号键不存在或已清理，已回到管理页".to_string());
           None
-        } else if !enabled {
+        } else if !enabled || locked.store.settings.provider_hidden(key.provider_id.as_str()) {
           None
         } else {
           locked.selected_provider_id = key.provider_id.clone();
@@ -3863,6 +3865,13 @@ impl SessionManager {
     clear_plugin_credentials: bool,
   ) -> Result<(), String> {
     let uuid_str = key.uuid.as_str();
+    #[cfg(target_os = "ios")]
+    if clear_plugin_credentials {
+      let locked = self.inner.lock().await;
+      if !locked.store.pending_cleanup.contains(key) || locked.store.accounts.iter().any(|a| a.uuid.eq_ignore_ascii_case(uuid_str)) {
+        return Err("资料已恢复或仍在使用，已取消物理删除".to_string());
+      }
+    }
     if key.provider_id.is_plugin() {
       let dir = self.app_data_dir().await;
       crate::extensions::clear_plugin_account_kv(&dir, &key.provider_id, uuid_str, clear_plugin_credentials)?;

@@ -40,6 +40,21 @@ for(const [endpoint,status] of [['/api/auth/check',403],['/api/chat/send',429]])
 assert.notEqual(fixture({composer:false,heading:'Rate limit examples'}).read().securityPaused,true);
 assert.equal(fixture({composer:false,path:'/challenge',heading:'Verify you are human'}).read().securityPaused,true);
 assert.equal(fixture({composer:false,heading:'Security check',dialog:true}).read().securityPaused,true);
+for (const [path,status,payload,composer] of [
+  ['/api/auth/check',401,{},true], ['/api/auth/check',200,{ok:false},false],
+  ['/api/auth/check',200,{ok:true,authenticated:false},true], ['/api/client-version',200,{},false]
+]) {
+  const x=fixture({composer,responses:{[path]:[status,payload]}});
+  await x.window.fetch(path);await tick();await tick();
+  assert.equal(x.read().auth,false,path);
+  if(path==='/api/auth/check') assert.equal(x.read().loggedOut,true);
+}
+assert.equal(fixture({composer:true}).read().auth,false);
+assert.equal(fixture({path:'/auth/callback'}).read().loggedOut,false);
+assert.equal(fixture({path:'/challenge',heading:'Verify you are human',dialog:true}).read().securityPaused,true);
+const verified=fixture({responses:{'/api/auth/check':[200,{ok:true,user:{email:'test@fixture.invalid'}}]}});
+await verified.window.fetch('/api/auth/check');await tick();await tick();
+assert.equal(verified.read().verifiedEmail,'test@fixture.invalid');
 const pause=swift.slice(swift.indexOf('private func pauseForSafety'),swift.indexOf('private var staleResetDone'));
 assert.ok(!pause.includes('emitSessionLoggedOut'));
 assert.ok(pause.includes('markProfilePaused'));

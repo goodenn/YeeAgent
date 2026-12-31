@@ -443,6 +443,13 @@ final class AccountSessionCoordinator {
     sendEvent(switchSeq: spec.switchSeq, viewInstanceId: spec.viewInstanceId, payload)
   }
 
+  func emitProfileCheck(_ spec: MobileAccountSessionSpec, paused: Bool) {
+    sendEvent(switchSeq: spec.switchSeq, viewInstanceId: spec.viewInstanceId, [
+      "kind": "profileCheck", "providerId": spec.providerId, "uuid": spec.uuid,
+      "switchSeq": spec.switchSeq, "viewInstanceId": spec.viewInstanceId, "paused": paused
+    ])
+  }
+
   func emitSessionLoggedOut(spec: MobileAccountSessionSpec) {
     sendEvent(switchSeq: spec.switchSeq, viewInstanceId: spec.viewInstanceId, [
       "kind": "sessionLoggedOut",
@@ -519,7 +526,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var currentSpec: MobileAccountSessionSpec
   private var committedSent = false
   private var consecutiveLoggedOutCount = 0
-  private var capturedTypedIdentity: String = ""
   private var probeTimer: Timer?
   private var securityPaused = false
   private var confirmedEmail: String?
@@ -545,6 +551,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     securityPaused = true
     let spec = currentSpec
     AccountSessionCoordinator.shared.markProfilePaused(spec.uuid)
+    AccountSessionCoordinator.shared.emitProfileCheck(spec, paused: true)
     spinner.stopAnimating()
     // Restriction or identity uncertainty is not proof of logout. Keep the last known auth state.
     let alert = UIAlertController(title: AccountSessionLanguage.text("自动检查暂停", "Automatic checks paused"),
@@ -906,6 +913,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       headerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       headerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       headerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      backButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      reloadButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      reloadButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
       headerView.heightAnchor.constraint(equalToConstant: 46),
 
       separator.leadingAnchor.constraint(equalTo: headerView.leadingAnchor),
@@ -963,10 +973,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     currentSpec = spec
     securityPaused = !AccountSessionCoordinator.shared.mayReadProfile(spec.uuid)
     confirmedEmail = ProfileSafety.normalizedEmail(spec.expectedEmail)
+    AccountSessionCoordinator.shared.emitProfileCheck(spec, paused: securityPaused)
     detectedDisplayAlias = nil
     committedSent = false
     consecutiveLoggedOutCount = 0
-    capturedTypedIdentity = ""
     staleResetDone = false
     hasConfirmedAuth = false
     isConnectorOAuthMain = false
@@ -1310,8 +1320,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   @objc private func handleReloadTapped() {
     // A reload is a deliberate user action, never an automatic challenge retry.
     securityPaused = false
-    AccountSessionCoordinator.shared.resumeProfile(currentSpec.uuid)
-    titleLabel.text = AccountSessionLanguage.localizeTitle("\(currentSpec.providerName) · \(detectedDisplayAlias ?? currentSpec.alias)")
+    if !AccountSessionCoordinator.shared.mayReadProfile(currentSpec.uuid) {
+      titleLabel.text = AccountSessionLanguage.text("正在复核登录状态", "Checking sign-in")
+    }
     if let popup = popupWebView, !popupContainer.isHidden {
       popup.reload()
     } else {
@@ -2081,23 +2092,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private func runProbeTick() {
     let spec = currentSpec
     guard !securityPaused, ownsView(mainWebView, spec: spec) else { return }
-    if let popup = popupWebView, !popupContainer.isHidden {
-      popup.evaluateJavaScript(Self.identityProbeJs) { [weak self, weak popup] result, _ in
-        guard let self = self, let popup, self.ownsView(popup, spec: spec), !self.securityPaused,
-              let jsonStr = result as? String,
-              let data = jsonStr.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-          return
-        }
-        let email = (dict["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let typed = (dict["typed"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !email.isEmpty {
-          self.capturedTypedIdentity = email
-        } else if !typed.isEmpty {
-          self.capturedTypedIdentity = typed
-        }
-      }
-    }
+    if let popup = popupWebView, !popupContainer.isHidden { return }
 
     guard let boundView = mainWebView else { return }
     boundView.evaluateJavaScript(Self.identityProbeJs) { [weak self, weak boundView] result, _ in
@@ -2110,10 +2105,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       if dict["securityPaused"] as? Bool == true {
         self.pauseForSafety(AccountSessionLanguage.text("检测到网页安全验证或服务频率限制，已暂停自动检查。此状态不代表账号退出登录，请在网页中核实。", "Security verification or rate restriction detected. Automatic checks are paused; check the website manually."))
         return
-      }
-      let typed = (dict["typed"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if !typed.isEmpty {
-        self.capturedTypedIdentity = typed
       }
       let isAuth = (dict["auth"] as? Bool) ?? false
       let loggedOut = (dict["loggedOut"] as? Bool) ?? false
@@ -2132,7 +2123,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           }
           self.confirmedEmail = detected
         }
-        let resolvedId = self.confirmedEmail ?? (spec.providerId == "muse" || email.contains("@") ? "" : email)
+        if !AccountSessionCoordinator.shared.mayReadProfile(spec.uuid) {
+          if self.confirmedEmail != nil && ProfileSafety.normalizedEmail(dict["verifiedEmail"] as? String) == nil { return }
+          AccountSessionCoordinator.shared.resumeProfile(spec.uuid)
+          AccountSessionCoordinator.shared.emitProfileCheck(spec, paused: false)
+        }
+        let resolvedId = ProfileSafety.normalizedEmail(dict["verifiedEmail"] as? String) ?? (spec.providerId == "muse" || email.contains("@") ? "" : email)
         if spec.autoAlias {
           self.detectedDisplayAlias = resolvedId.isEmpty ? (spec.alias == "待登录账号" ? AccountSessionLanguage.text("已登录账号", "Signed-in account") : spec.alias) : resolvedId
           self.titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(self.detectedDisplayAlias ?? spec.alias)")
@@ -2345,23 +2341,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
       return { planLabel, planValue, planSubtext, planUsedPercent, extraLabel, extraValue, extraSubtext, extraUsedPercent };
     };
-    const BAD_EMAIL_RE = /^(?:support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin)@/i;
-    const EMAIL_STRICT_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    const recordEmail = (raw) => {
-      if (typeof raw !== 'string') return;
-      const clean = raw.trim().toLowerCase();
-      if (EMAIL_STRICT_RE.test(clean) && !BAD_EMAIL_RE.test(clean) && !clean.endsWith('@example.com')) {
-        window.__maamApiEmail = clean;
-      }
-    };
     const inspectNode = (node, depth, skipSub) => {
       if (!node || typeof node !== 'object' || depth > 8) return;
       if (Array.isArray(node)) {
         for (let i = 0; i < node.length && i < 20; i++) inspectNode(node[i], depth + 1, skipSub);
         return;
-      }
-      for (const ek of ['email', 'user_email', 'userEmail', 'contact_email', 'primary_email']) {
-        if (typeof node[ek] === 'string' && node[ek].includes('@')) recordEmail(node[ek]);
       }
       let nextSkip = Boolean(skipSub);
       if (!nextSkip) {
@@ -2389,6 +2373,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         }
       }
     };
+    const isMuse = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
+    let authEpoch = 0;
+    const acceptAuth = (payload, generation) => {
+      if (generation !== authEpoch || window.__yeeagentRestricted || !payload) return;
+      if (payload.ok === false || payload.authenticated === false) { markAuthInvalid(); return; }
+      if (payload.ok === true) { acceptMuseIdentity(payload); markAuthOk(); }
+    };
     const origFetch = window.fetch;
     if (isPrimaryHost && typeof origFetch === 'function') {
       const UPLOAD_PATH_RE = /\/(?:fs\/|upload|files\/|attachments?\/|media\/|presign|blob)/i;
@@ -2407,28 +2398,40 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         const reqInit = args[1];
         const reqMethod = String((reqInit && reqInit.method) || (args[0] && args[0].method) || 'GET').toUpperCase();
         const isUploadReq = reqMethod === 'PUT' || isBinaryReqBody(reqInit && reqInit.body);
+        let authRequest = false;
+        try {
+          const u = new URL(reqUrl,location.origin);
+          authRequest = isMuse && u.origin === location.origin && u.pathname === '/api/auth/check';
+        } catch (_) {}
+        const generation = authRequest ? ++authEpoch : authEpoch;
         const p = origFetch.apply(this, args);
         p.then((res) => {
           try {
             const parsedUrl = new URL(reqUrl || '', location.origin);
             const path = (parsedUrl.origin === location.origin || parsedUrl.hostname === 'api.manus.im') ? parsedUrl.pathname : '';
             if (path && noteRestriction(path, res.status)) return;
+            if (isMuse && generation !== authEpoch) return;
             if (window.__yeeagentRestricted === true) return;
             if (res.status === 401 && (path.startsWith('/api/') || parsedUrl.hostname === 'api.manus.im')) {
-              if ((initHost === 'muse.ai' || initHost.endsWith('.muse.ai')) && path !== '/api/auth/check' && path !== '/api/client-version') {
+              if ((initHost === 'muse.ai' || initHost.endsWith('.muse.ai')) && path !== '/api/auth/check') {
                 if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(true);
               } else {
                 markAuthInvalid();
               }
+            } else if (isMuse) {
+              if (res.ok && path === '/api/chat/send' && authCheck.status !== 'invalid') markAuthOk();
             } else if (res.ok && (path === '/api/client-version' || path === '/api/auth/check' || path === '/api/profile' || path === '/api/billing/summary' || path === '/user.v1.UserService/UserInfo' || path.startsWith('/agents.v1.AgentsService/') || path.startsWith('/api/chat'))) markAuthOk();
             const ct = (res.headers && res.headers.get('content-type')) || '';
             const contentLen = parseInt((res.headers && res.headers.get('content-length')) || '0', 10) || 0;
             const skipBodyClone = !path || isUploadReq || res.bodyUsed || contentLen > 1048576 || UPLOAD_PATH_RE.test(path);
             if (!skipBodyClone && (initHost === 'muse.ai' || initHost.endsWith('.muse.ai')) && parsedUrl.origin === location.origin && res.ok && (path === '/api/auth/check' || path === '/api/profile')) {
               res.clone().json().then((payload) => {
+                if (authRequest) { acceptAuth(payload, generation); return; }
+                if (generation !== authEpoch || authCheck.status === 'invalid' || window.__yeeagentRestricted) return;
                 if (path === '/api/auth/check' && payload?.ok !== true) return;
                 if (payload?.ok === false || payload?.authenticated === false) return;
                 acceptMuseIdentity(payload);
+                if (readMuseIdentity(payload)) markAuthOk();
               }).catch(() => {});
             }
             if (!skipBodyClone && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('stream') && (ct.includes('json') || ct.includes('text'))) {
@@ -2446,14 +2449,21 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       authCheck.inflight = true;
       try {
         if ((initHost === 'muse.ai' || initHost.endsWith('.muse.ai'))) {
+          const generation = authEpoch;
           const r1 = await origFetch.call(window, '/api/client-version', { credentials: 'same-origin', cache: 'no-store' });
+            if (generation !== authEpoch || window.__yeeagentProbeStopped) return;
           if (r1 && noteRestriction('/api/client-version', r1.status, true)) return;
-          if (r1 && r1.status === 401) { markAuthInvalid(); return; }
+          if (r1 && r1.status === 401) { authCheck.checkedAt = Date.now(); return; }
           if (r1 && r1.ok) {
             const r2 = await origFetch.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: '{}' });
+            if (generation !== authEpoch || window.__yeeagentProbeStopped) return;
             if (r2 && noteRestriction('/api/auth/check', r2.status, true)) return;
             if (r2 && r2.status === 401) { markAuthInvalid(); return; }
-            if (r2 && r2.ok) { const auth = await r2.clone().json().catch(() => null); if (auth?.ok === true) { acceptMuseIdentity(auth); markAuthOk(); return; } if (auth?.ok === false) { markAuthInvalid(); return; } }
+            if (r2 && r2.ok) {
+              const auth = await r2.clone().json().catch(() => null);
+              if (!window.__yeeagentProbeStopped) acceptAuth(auth, generation);
+              return;
+            }
           }
         } else if (initHost.endsWith('hark.com')) {
           const r = await origFetch.call(window, '/api/profile', { credentials: 'include', cache: 'no-store' });
@@ -2509,17 +2519,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         authCheck.checkedAt = Date.now();
       } catch (_) { authCheck.checkedAt = Date.now(); } finally { authCheck.inflight = false; }
     };
-    const capture = (el) => {
-      if (!el || typeof el.value !== 'string') return;
-      const v = el.value.trim();
-      if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(v)) {
-        window.__maamTypedIdentity = v.toLowerCase();
-        try { sessionStorage.setItem('__maam_typed_identity__', window.__maamTypedIdentity); } catch (_) {}
-      }
-    };
-    document.addEventListener('input', (e) => capture(e.target), true);
-    document.addEventListener('change', (e) => capture(e.target), true);
-    document.addEventListener('submit', () => document.querySelectorAll('input').forEach(capture), true);
   } catch (_) {}
 })();
 """#
@@ -2527,14 +2526,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private static let identityProbeJs = #"""
 (() => {
   try {
-    document.querySelectorAll('input').forEach((el) => {
-      const v = (el.value || '').trim();
-      if (/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(v)) {
-        window.__maamTypedIdentity = v.toLowerCase();
-      }
-    });
-    let typed = window.__maamTypedIdentity || '';
-    try { typed = typed || sessionStorage.getItem('__maam_typed_identity__') || ''; } catch (_) {}
+    const typed = '';
     const host = (location.hostname || '').toLowerCase();
     const path = (location.pathname || '').toLowerCase();
     const isMetaCenter = host === 'accountscenter.meta.com';
@@ -2552,22 +2544,20 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const explicitChallenge = securityHeading && (/^\/(?:login|signin|signup|auth|challenge|security|verify|checkpoint)(?:\/|$)/.test(path) ||
       Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).some(el =>
         el.getBoundingClientRect().width > 0 && /verify (?:that )?you are (?:a )?human|security check|unusual activity|too many requests|rate limit|安全验证|请验证您是人类|请求过于频繁/i.test(el.innerText || '')));
-    if ((!hasComposer && explicitChallenge) || window.__yeeagentRestricted === true) {
+    if (explicitChallenge || window.__yeeagentRestricted === true) {
       return JSON.stringify({securityPaused: true});
-    }
-    const bad = /^(support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin)@/i;
-    const providerMail = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|cue\.im|manus\.im|meta\.com|facebook\.com)$/i;
-    const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-    if (isExtLogin) {
-      if (isMetaCenter && document.readyState !== 'loading') {
-        const cands = (bodyText.match(re) || []).map((s) => s.toLowerCase()).filter((s) => !bad.test(s) && !s.endsWith('@example.com'));
-        const metaEmail = cands.find((e) => !providerMail.test(e)) || cands[0] || '';
-        return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: metaEmail, avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
-      }
-      return JSON.stringify({ auth: false, loggedOut: /^\/(login|signin|signup|auth)\b/.test(path) || hasLoginInput || hasFocusedInput, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
     }
     if (!isPrimary || document.readyState !== 'complete') {
       return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+    }
+    if (host === 'muse.ai' || host.endsWith('.muse.ai')) {
+      if (/^\/(?:auth|oauth|sso|callback)(?:\/|$)/.test(path)) return JSON.stringify({auth:false,loggedOut:false});
+      const status = window.__maamAuthCheck?.status;
+      if (status === 'invalid') return JSON.stringify({auth:false,loggedOut:true});
+      if (status !== 'ok') {
+        if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession();
+        return JSON.stringify({auth:false,loggedOut:false});
+      }
     }
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
       if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession();
@@ -2623,12 +2613,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     let quotaText = (detail && (detail.planValue || detail.planLabel)) || (window.__maamQuota && window.__maamQuota.text) || '';
     let quotaPct = detail && typeof detail.planUsedPercent === 'number' ? Math.max(0, 100 - detail.planUsedPercent) : (window.__maamQuota ? window.__maamQuota.pct : null);
-    const cands = [];
-    if (window.__maamApiEmail) cands.push(window.__maamApiEmail);
-    const bm = bodyText.match(re);
-    if (bm) cands.push(...bm);
-    const clean = cands.map((x) => String(x).toLowerCase()).filter((x) => !bad.test(x) && !x.endsWith('@example.com'));
-    const foundEmail = clean.find((e) => !providerMail.test(e)) || clean[0] || '';
+    const foundEmail = window.__maamApiEmail || '';
     return JSON.stringify({ auth: true, loggedOut: false, staleSession: false, typed, email: foundEmail, verifiedEmail: window.__yeeagentVerifiedEmail || '', avatar: '', quotaText, quotaPct, quotaDetail: detail });
   } catch (_) {
     return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed: '', email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });

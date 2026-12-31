@@ -972,12 +972,14 @@ public class AccountSessionPlugin: Plugin {
               completion(true)
               return
             }
-            let anyMatched = activeExpected.contains { expected in
+            let allMatched = activeExpected.allSatisfy { expected in
               written.contains { actual in
-                actual.name == expected.name && actual.value == expected.value
+                actual.name == expected.name && actual.value == expected.value &&
+                  actual.domain.lowercased() == expected.domain.lowercased() && actual.path == expected.path &&
+                  actual.isSecure == expected.isSecure
               }
             }
-            completion(anyMatched)
+            completion(allMatched)
           }
         }
       }

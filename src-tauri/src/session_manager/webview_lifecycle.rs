@@ -4652,6 +4652,20 @@ impl SessionManager {
           },
         );
       }
+      MobileSessionEvent::ProfileCheck { provider_id, uuid, switch_seq, view_instance_id, paused } => {
+        let (Some(provider_id), Some(uuid)) = (ProviderId::parse(&provider_id), normalize_uuid(&uuid)) else { return; };
+        let key = AccountKey { provider_id, uuid };
+        let snap = {
+          let mut locked = self.inner.lock().await;
+          if self.current_seq.load(Ordering::SeqCst) != switch_seq ||
+             !locked.active_slot.as_ref().is_some_and(|s| s.account_key == key && s.switch_seq == switch_seq && s.view_instance_id == view_instance_id) { return; }
+          if paused { locked.paused_profiles.insert(key.clone()); } else { locked.paused_profiles.remove(&key); }
+          Self::snapshot_from_locked(&locked)
+        };
+        self.invalidate_windows_protocol_cookie_cache(&key);
+        self.invalidate_sync_cookie_cache(&key);
+        self.emit_snapshot(app, &snap);
+      }
       MobileSessionEvent::SessionLoggedOut {
         provider_id,
         uuid,

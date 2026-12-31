@@ -610,6 +610,11 @@ impl SessionManager {
       if !locked.conflicts.is_empty() {
         return Err("存在 UUID 归属冲突，请先处理冲突后再导入".to_string());
       }
+      // Queued deletion addresses a WebKit store by UUID, irrespective of provider.
+      if payload.accounts.iter().any(|a| normalize_uuid(&a.uuid).is_some_and(|id|
+          locked.store.pending_cleanup.iter().any(|k| k.uuid.eq_ignore_ascii_case(&id)))) {
+        return Err("导入的账号仍在清理，请完成清理后重新导入".to_string());
+      }
       let previous = locked.store.clone();
 
       if !payload.custom_providers.is_empty() {

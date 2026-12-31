@@ -14,7 +14,4 @@ assert.equal(read({user:{email},account:{email:'other@fixture.invalid'}}), '');
 assert.equal(read({user:{email:'not-an-email'}}), '');
 assert.equal(read(null), '');
 assert.equal(read({email:' DUMMY@FIXTURE.INVALID ',data:{user:{email}}}),email);
-assert.ok(code.includes("if (auth?.ok === true) { acceptMuseIdentity(auth); markAuthOk(); return; }"));
-assert.ok(code.includes("parsedUrl.origin === location.origin && res.ok && (path === '/api/auth/check' || path === '/api/profile')"));
-assert.ok(code.includes('if (path === \'/api/auth/check\' && payload?.ok !== true) return;'));
 console.log('PASS: Muse explicit identity schema, empty/ambiguous/foreign chat data rejection');

@@ -21029,25 +21029,25 @@ html[data-theme="dark"] .pool-warn-hint {
 /* YeeAgent: restrained, native-inspired mobile workspace. */
 :root .wx-mobile {
   --yee-surface: #ffffff;
-  --yee-background: #f1f3f5;
-  --yee-accent: #245d9b;
+  --yee-background: #F5F8FA;
+  --yee-accent: #07343C;
   --yee-line: #dce1e6;
   --lg-mob-card-bg: var(--yee-surface);
   --lg-mob-card-hover: #e9edf1;
   --lg-mob-card-shadow: none;
   --wx-mob-search-bg: var(--yee-surface);
-  --wx-mob-active: #e8f0fa;
+  --wx-mob-active: #D8EDF7;
   --wx-mob-bubble-ai: var(--yee-surface);
-  --wx-mob-bubble-user: #306aa6;
+  --wx-mob-bubble-user: #07343C;
   background: var(--yee-background);
 }
 :root[data-theme="dark"] .wx-mobile {
-  --yee-surface: #20252d;
-  --yee-background: #15191f;
-  --yee-accent: #83b9ee;
-  --yee-line: #343d47;
+  --yee-surface: #103C43;
+  --yee-background: #06292F;
+  --yee-accent: #A5D5EE;
+  --yee-line: #31535A;
   --lg-mob-card-hover: #282f38;
-  --wx-mob-active: #263c56;
+  --wx-mob-active: #214B55;
   background: var(--yee-background);
 }
 .wx-mobile .lg-blobs-mobile { display: none; }
@@ -21089,7 +21089,7 @@ html[data-theme="dark"] .pool-warn-hint {
 :root[data-theme="dark"] .wx-mobile .direct-fullscreen-overlay .cue-direct-modal {
   background: var(--yee-background);
 }
-@media (min-width: 760px) {
+@media (min-width: 760px) and (min-height: 520px) {
   .wx-mobile.mobile-im-shell { flex-direction: row; }
   .wx-mobile .mobile-im-body { order: 2; min-width: 0; }
   .wx-mobile .mobile-bottom-nav,
@@ -21106,7 +21106,7 @@ html[data-theme="dark"] .pool-warn-hint {
 .yee-current-label { flex: 0 0 auto; color: var(--yee-accent); font-size: 10px; padding: 2px 5px; border-radius: 4px; background: var(--wx-mob-active); font-weight: 600; }
 .yee-platform-tip { padding: 10px 14px; margin: 0; font-size: 12px; color: var(--text-sub); line-height: 1.45; }
 .yee-platform-row { cursor: pointer; }
-.yee-platform-row input[type="checkbox"] { flex: 0 0 auto; width: 19px; height: 19px; accent-color: var(--yee-accent, #245d9b); }
+.yee-platform-row input[type="checkbox"] { flex: 0 0 auto; width: 19px; height: 19px; accent-color: var(--yee-accent, #07343C); }
 
 /* YeeAgent mobile layout: don't squeeze desktop columns or short labels into a phone. */
 .wx-mobile .modal-card { min-width: 0; box-sizing: border-box; }
@@ -21130,7 +21130,7 @@ html[data-theme="dark"] .pool-warn-hint {
 .wx-mobile .dash-account-alias { min-width: 0; overflow-wrap: anywhere; word-break: normal; }
 .wx-mobile .dash-acc-cell .wx-brand-tag { flex: 0 0 auto; white-space: nowrap; }
 .wx-mobile .dash-alert-info { flex-wrap: wrap; overflow-wrap: anywhere; }
-@media (max-width: 640px) {
+@media (max-width: 739px) {
   .wx-mobile .settings-modal-card .appearance-row-head > :first-child { flex-basis: 100%; }
   .wx-mobile .settings-modal-card .appearance-seg { align-self: flex-start; }
   .wx-mobile .setting-row:has(.setting-select) .setting-label { flex-basis: 100%; }
@@ -21144,5 +21144,65 @@ html[data-theme="dark"] .pool-warn-hint {
   .wx-mobile .dash-table td[data-label]::before { content: attr(data-label); display: block; color: var(--wx-text-sub); font-size: 11px; margin-bottom: 4px; }
   .wx-mobile .dash-table .dash-actions { display: flex; justify-content: flex-end; }
   .wx-mobile .dash-ops-cell { flex-wrap: wrap; }
-  .wx-mobile .dash-ops-cell .mini-btn { min-height: 34px; padding-inline: 12px; }
+  .wx-mobile .dash-ops-cell .mini-btn { min-height: 44px; padding-inline: 12px; }
+}
+
+/* YeeAgent 0.10.2: let groups wrap, keep individual actions legible. */
+:root .wx-mobile {
+  --wx-accent: var(--yee-accent);
+  --wx-border: var(--yee-line);
+  --yee-action: #07343C;
+  --yee-on-action: #fff;
+  --yee-ok: #126337;
+}
+:root[data-theme="dark"] .wx-mobile {
+  --yee-action: #A5D5EE;
+  --yee-on-action: #07343C;
+  --yee-ok: #A2ED78;
+}
+.wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card {
+  background: var(--yee-surface);
+  border-radius: 16px 16px 0 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  max-height: min(92dvh, var(--ios-vv-height, 92dvh));
+  overscroll-behavior: contain;
+}
+.wx-mobile .modal-card .btn.primary,
+.wx-mobile .dash-filter-group .wx-tool-chip.active,
+.wx-mobile .appearance-seg .appearance-seg-btn.active {
+  background: var(--yee-action);
+  color: var(--yee-on-action);
+  border-color: var(--yee-action);
+  box-shadow: none;
+}
+.wx-mobile .dash-status-pill.ok {color:var(--yee-ok)}
+.wx-mobile .modal-footer, .wx-mobile .dash-ops-cell {flex-wrap:wrap;gap:8px}
+.wx-mobile .modal-card .btn, .wx-mobile .dash-ops-cell .mini-btn,
+.wx-mobile .appearance-seg-btn,.wx-mobile .setting-select,.wx-mobile .yee-platform-row {
+  min-height:44px; min-width:44px; max-width:100%;
+}
+.wx-mobile .appearance-seg-btn,.wx-mobile .modal-footer .btn,.wx-mobile .dash-ops-cell .mini-btn {
+  line-height:1.25; white-space:nowrap;
+}
+.wx-mobile .setting-row .setting-select {font-size:16px}
+.wx-mobile .dash-filter-group {min-width:0;max-width:100%;flex-wrap:wrap}
+.wx-mobile .dash-filter-group .wx-tool-chip {min-height:36px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.wx-mobile .dash-status-pill,.wx-mobile .dash-cookie-pill {
+  max-width:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;
+  font-size:12px;line-height:1.4;padding:3px 6px;
+}
+.wx-mobile .dash-ops-cell .mini-btn {padding-inline:12px;font-size:14px}
+.wx-mobile .dash-account-alias {font-weight:550;line-height:1.4}
+.wx-mobile .dash-head-row > div,.wx-mobile .me-cell-main {min-width:0}
+.wx-mobile .me-cell-label,.wx-mobile .me-cell-sub {overflow-wrap:anywhere}
+@media(max-width:739px) {
+  .wx-mobile .dash-table .dash-status {grid-column:1 / -1}
+  .wx-mobile .dash-table tr {background:var(--yee-surface);font-size:14px}
+  .wx-mobile .dash-table td[data-label]::before {font-size:12px}
+  .wx-mobile .dash-kpi-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wx-mobile .dash-table-wrap {overflow:visible}
+  .wx-mobile .dash-ops-cell {width:100%;justify-content:flex-end}
+  .wx-mobile .dash-ops-cell .mini-btn {flex:1 0 auto}
+  .wx-mobile .dash-ops-cell .mini-btn:not(.danger) {background:var(--yee-action);color:var(--yee-on-action)}
 }

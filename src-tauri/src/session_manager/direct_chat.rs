@@ -544,6 +544,9 @@ impl SessionManager {
   pub(super) async fn validate_ios_profile_key(&self, key: &AccountKey) -> Result<(), String> {
     let base = base_account_key(key);
     let locked = self.inner.lock().await;
+    if locked.paused_profiles.contains(&base) || locked.store.pending_cleanup.iter().any(|k| k.uuid.eq_ignore_ascii_case(&base.uuid)) {
+      return Err("账号检查已暂停或资料正在清理".to_string());
+    }
     if locked.store.settings.provider_hidden(base.provider_id.as_str()) { return Err("该平台已在设置中隐藏".to_string()); }
     let mut matches = locked.store.accounts.iter().filter(|a| a.uuid.eq_ignore_ascii_case(&base.uuid));
     let Some(record) = matches.next() else { return Err("账号 Profile 不存在，请重新选择".to_string()); };
@@ -700,6 +703,19 @@ impl SessionManager {
         .map(|u| u.to_string())
         .collect::<Vec<_>>();
       let _guard = self.protocol_cookie_read_lock.lock().await;
+      // iOS: an empty store, paused profile or failed export is authoritative.
+      #[cfg(target_os = "ios")]
+      {
+        self.invalidate_windows_protocol_cookie_cache(&base_account_key(key));
+        let specs = platform::mobile::export_profile_cookies(app, &key.uuid, spec.cookie_hosts(), urls).await?;
+        self.validate_ios_profile_key(key).await?;
+        let header = specs.into_iter().filter(|c| !c.name.trim().is_empty())
+          .map(|c| format!("{}={}", c.name.trim(), c.value)).collect::<Vec<_>>().join("; ");
+        if header.is_empty() { return Err("账号暂无有效登录凭据".to_string()); }
+        return Ok(header);
+      }
+      #[cfg(not(target_os = "ios"))]
+      {
       let mut res = platform::mobile::export_profile_cookies(
         app,
         &key.uuid,
@@ -750,6 +766,7 @@ impl SessionManager {
         }
       }
       return res;
+      }
     }
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux", mobile)))]
     {
