@@ -10,7 +10,19 @@ concurrency:
   group: yeeagent-ios-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  preflight:
+    if: github.ref == 'refs/heads/yeeagent-ios-0112'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: node scripts/test-ios-direct.mjs
   ipa:
+    if: github.ref != 'refs/heads/yeeagent-ios-0112'
     runs-on: macos-15-intel
     timeout-minutes: 100
     env:
