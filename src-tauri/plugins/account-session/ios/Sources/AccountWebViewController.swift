@@ -1037,6 +1037,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   override func viewDidLoad() {
     super.viewDidLoad()
     setupUI()
+    for edge: UIRectEdge in [.left, .right] {
+      let gesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleEdgeBack(_:)))
+      gesture.edges = edge
+      gesture.maximumNumberOfTouches = 1
+      view.addGestureRecognizer(gesture)
+    }
     for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(museKeyboard(_:)), name: name, object: nil)
     }
@@ -1384,7 +1390,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     wv.navigationDelegate = self
     wv.uiDelegate = self
-    wv.allowsBackForwardNavigationGestures = true
+    wv.allowsBackForwardNavigationGestures = false
     wv.customUserAgent = Self.safariUserAgent
     wv.translatesAutoresizingMaskIntoConstraints = false
     contentContainer.addSubview(wv)
@@ -1636,6 +1642,42 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           approvedByUser: false
         )
       }
+    }
+  }
+
+  private var checkingEdgeBack = false
+
+  @objc private func handleEdgeBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
+    guard gesture.state == .ended, !checkingEdgeBack, !isBeingDismissed,
+          presentedViewController == nil, view.window != nil else { return }
+    let delta = gesture.translation(in: view)
+    let travel = gesture.edges == .left ? delta.x : -delta.x
+    guard travel >= max(60, min(100, view.bounds.width * 0.16)), travel > abs(delta.y) * 1.7 else { return }
+    let web = popupWebView ?? mainWebView
+    guard let web, ownsView(web), web.scrollView.zoomScale <= web.scrollView.minimumZoomScale + 0.01 else { return }
+    let point = gesture.location(in: view)
+    let origin = view.convert(CGPoint(x: point.x - delta.x, y: point.y - delta.y), to: web)
+    guard web.bounds.contains(origin) else { return }
+    let spec = currentSpec
+    let script = """
+    (() => {
+      if (window.getSelection()?.toString() || (window.visualViewport?.scale ?? 1) > 1.01) return false;
+      let el=document.elementFromPoint(\(origin.x),\(origin.y));
+      if (!el || el.closest('input,textarea,select,button,a,video,audio,canvas,[contenteditable=true],[role=slider],iframe')) return false;
+      for (;el && el!==document.body;el=el.parentElement) {
+        if (el.scrollWidth>el.clientWidth+4 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return false;
+      }
+      return true;
+    })()
+    """
+    checkingEdgeBack = true
+    web.evaluateJavaScript(script, in: nil, in: Self.hintWorld) { [weak self, weak web] result in
+      guard let self else { return }
+      self.checkingEdgeBack = false
+      guard case .success(let allowed) = result, allowed as? Bool == true, let web,
+            self.ownsView(web, spec: spec), web === (self.popupWebView ?? self.mainWebView),
+            !self.isBeingDismissed, self.presentedViewController == nil, self.view.window != nil else { return }
+      self.handleBackTapped()
     }
   }
 

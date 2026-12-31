@@ -101,3 +101,38 @@ for (const mode of ["ok","account","topic","switched","hidden","busy","expired",
   if(ctx.museHistory)assert.ok(ctx.museHistory.html.includes("&lt;script>"));
 }
 console.log("8 Muse history isolation cases passed");
+
+const viewport = readFileSync(new URL("../src/iosViewport.ts", import.meta.url), "utf8");
+const edgeCode = stripTypeScriptTypes(viewport.slice(viewport.indexOf("function installEdgeBack()")), {mode:"transform"});
+for (const mode of ["left","right","short","vertical","center","input","scroll","zoom","select","cancel","multi","other","menu","root"]) {
+  const events = {};
+  const layer = {};
+  const menu = {open:true};
+  class Element {
+    clientWidth = 400;
+    scrollWidth = mode==="scroll" ? 800 : 400;
+    closest() { return mode==="input" ? this : null; }
+  }
+  let backs=0, changed=false;
+  const ctx = { Element, performance:{now:()=>100}, getComputedStyle:()=>({overflowX:"auto"}),
+    window:{innerWidth:430, addEventListener(){}, getSelection:()=>mode==="select"?"text":"",
+      visualViewport:{scale:mode==="zoom"?2:1}, __maamHandleAndroidBack(){backs++;}},
+    document:{addEventListener(key,fn){events[key]=fn;}, querySelector(selector){
+      if (selector==="dialog[open]") return null;
+      if (selector.includes("yee-chat-menu")) return mode==="menu"?menu:null;
+      return mode==="root"?null:changed?{}:layer;
+    }}
+  };
+  vm.runInNewContext(edgeCode+"\ninstallEdgeBack()",ctx);
+  const point=(x,y)=>({identifier:1,clientX:x,clientY:y});
+  const start=point(mode==="right"?425:mode==="center"?140:5,200);
+  const end=point(mode==="right"?320:mode==="short"?35:250,mode==="vertical"?420:205);
+  events.touchstart({target:new Element(), touches:[start]});
+  events.touchmove({touches:mode==="multi"?[start,end]:[end]});
+  if(mode==="cancel")events.touchcancel();
+  if(mode==="other")changed=true;
+  events.touchend({changedTouches:[end], touches:[], stopPropagation(){}});
+  assert.equal(backs,["left","right"].includes(mode)?1:0,mode);
+  assert.equal(menu.open,mode!=="menu");
+}
+console.log("14 iOS edge navigation cases passed");

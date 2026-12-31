@@ -1,6 +1,7 @@
 // The iOS keyboard shrinks the visual viewport, while fixed sheets are laid out
 // against the layout viewport. Resize the sheet and its backdrop together.
 export function installIosViewport(alignComposer: () => void) {
+  installEdgeBack();
   const root = document.documentElement;
   const vv = window.visualViewport;
   if (!vv) return;
@@ -71,4 +72,60 @@ export function installIosViewport(alignComposer: () => void) {
   document.addEventListener("focusin", reconcile);
   document.addEventListener("focusout", reconcile);
   schedule();
+}
+
+// Use the same guarded back stack as the existing mobile back action. Edge
+// gestures have priority over tab swipes only when there is a layer to leave.
+function installEdgeBack() {
+  type Start = { id: number; x: number; y: number; sign: number; time: number; layer: Element };
+  let start: Start | null = null;
+  let lastBack = -Infinity;
+  const layer = () => document.querySelector(".wx-mobile .inline-modal, .wx-mobile #mobile-group-back-btn");
+  const blocked = () => document.hidden || !!window.getSelection()?.toString() ||
+    (window.visualViewport?.scale ?? 1) > 1.01 || !!document.querySelector("dialog[open]");
+  const reset = () => { start = null; };
+  document.addEventListener("touchstart", event => {
+    reset();
+    if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
+    const point = event.touches[0];
+    const width = window.innerWidth;
+    const edge = Math.min(28, width * 0.075);
+    const sign = point.clientX <= edge ? 1 : point.clientX >= width - edge ? -1 : 0;
+    if (!sign || blocked() || performance.now() - lastBack < 400) return;
+    const top = layer();
+    if (!top || event.target.closest("input,textarea,select,button,a,video,audio,canvas,[contenteditable=true],[role=slider],.mob-drag-handle,.group-composer,.media-preview")) return;
+    for (let el: Element | null = event.target; el && el !== document.body; el = el.parentElement) {
+      if (el.scrollWidth > el.clientWidth + 4 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
+    }
+    start = { id: point.identifier, x: point.clientX, y: point.clientY, sign, time: performance.now(), layer: top };
+  }, { capture: true, passive: true });
+  document.addEventListener("touchmove", event => {
+    if (!start) return;
+    const p = event.touches[0];
+    if (event.touches.length !== 1 || p.identifier !== start.id) return reset();
+    const dx = (p.clientX - start.x) * start.sign;
+    const dy = Math.abs(p.clientY - start.y);
+    if (dx < -5 || (dy > 10 && dy > dx * 0.7)) return reset();
+    if (dx > 12 && dx > dy * 1.7 && event.cancelable) event.preventDefault();
+  }, { capture: true, passive: false });
+  document.addEventListener("touchend", event => {
+    const s = start;
+    reset();
+    const p = event.changedTouches[0];
+    if (!s || !p || event.touches.length || p.identifier !== s.id || blocked() ||
+        layer() !== s.layer || performance.now() - s.time > 900) return;
+    const dx = (p.clientX - s.x) * s.sign;
+    if (dx < Math.max(60, Math.min(100, window.innerWidth * 0.16)) ||
+        dx < Math.abs(p.clientY - s.y) * 1.7) return;
+    if (event.cancelable) event.preventDefault();
+    event.stopPropagation();
+    lastBack = performance.now();
+    const menu = document.querySelector<HTMLDetailsElement>(".yee-chat-menu[open]");
+    if (menu) { menu.open = false; return; }
+    const mobile = window as Window & { __maamHandleAndroidBack?: () => boolean };
+    mobile.__maamHandleAndroidBack?.();
+  }, { capture: true, passive: false });
+  document.addEventListener("touchcancel", reset, true);
+  document.addEventListener("visibilitychange", reset);
+  window.addEventListener("pagehide", reset);
 }
