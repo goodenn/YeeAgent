@@ -21466,8 +21466,10 @@ html[data-theme="dark"] .pool-warn-hint {
 .yee-discard form {display:grid; grid-template-columns:1fr 1fr;gap:8px}
 .yee-discard button {font:inherit;font-size:15px;min-height:44px;background:var(--yee-background);border:0;border-radius:8px;color:inherit}
 .yee-discard button[value="discard"] {color:var(--yee-danger)}
-.wx-mobile .modal-card .modal-close-x {position:relative;flex-shrink:0}
-.wx-mobile .modal-card .modal-close-x::after {content:"";position:absolute;inset:-8px}
+.wx-mobile .modal-card .modal-close-x {
+  width:44px; height:44px; flex:none; box-sizing:border-box; padding:0;
+  border:8px solid transparent; background-clip:padding-box;
+}
 .wx-mobile .mobile-search-bar .mini-link-btn {min-width:44px;min-height:36px}
 /* Keep backdrop taps clickable even on WebKit's non-interactive elements. */
 .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) {cursor:pointer}
