@@ -10,7 +10,7 @@ workflows:
     max_build_duration: 60
     environment:
       node: 22
-      xcode: latest
+      xcode: 26.2
       vars:
         DIEHAO_EDITION: "community"
     cache:
