@@ -1869,6 +1869,7 @@ function utf8ToBase64(text: string): string {
 
 function autoResizeComposerTextarea(el: HTMLTextAreaElement | null): void {
   if (!el) return;
+  if (!el.value && el.closest(".wx-mobile")) { el.style.removeProperty("height"); return; }
   el.style.height = "auto";
   const next = Math.min(Math.max(el.scrollHeight, 36), 132);
   el.style.height = `${next}px`;
@@ -19525,7 +19526,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
     ? t("附加图片或文件（单次最多 6 个，单文件 ≤ 50MB）")
     : t("附加图片或文件（≤ 50MB 直接上传，> 50MB 自动按本地路径引用；最多 6 个）");
   const inputPlaceholder = isMobile
-    ? t("给 {0} 发消息…", cfg.displayName)
+    ? (getLanguage() === "en" ? "Message" : "输入消息")
     : t("给 {0} 发消息（支持图片/文件拖入或粘贴，Enter 发送，Shift+Enter 换行）", cfg.displayName);
 
   const isPluginAgentStage = Boolean(cfg.isPluginAgentMode);
@@ -19645,7 +19646,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
               id="cue-direct-input"
               class="group-chat-input"
               rows="1"
-              placeholder="${escapeHtml(inputPlaceholder)}"
+              aria-label="${escapeHtml(t("给 {0} 发消息…", cfg.displayName))}" placeholder="${escapeHtml(inputPlaceholder)}"
             >${escapeHtml(draftVal)}</textarea>
           </div>
           ${
@@ -20141,6 +20142,8 @@ function renderNativeDirectStageCard(
 
   if (isDot) {
     const isWaiting = state.dotBrowserWaitingUuid === acc.uuid;
+    const iosDot = state.platform === "ios";
+    const dotLabel = (zh: string, en: string) => getLanguage() === "en" ? en : zh;
     return `
       <div class="${isModal ? "modal-card cue-stage-modal" : "stage-card cue-stage-card"}" data-dot-uuid="${escapeHtml(acc.uuid)}">
         ${isModal ? `<div class="cue-modal-top"><span class="cue-modal-title">${tHtml("ChatGPT · Dot 协议账号")}</span><button id="modal-cancel-btn" class="ghost-icon-btn" type="button" aria-label="${tHtml("关闭")}">✕</button></div>` : ""}
@@ -20155,7 +20158,7 @@ function renderNativeDirectStageCard(
         </div>
         <div class="placeholder-desc">
           ${
-            isWaiting
+            iosDot ? (isWaiting ? dotLabel("请在系统授权窗口完成登录，成功后将自动返回。", "Complete sign-in in the system sheet to return automatically.") : dotLabel("通过系统授权窗口登录 OpenAI，完成后自动返回。", "Sign in to OpenAI using the system sheet.")) : isWaiting
               ? t("请在打开的系统浏览器中完成 OpenAI / ChatGPT 登录授权；完成后将自动回调 localhost:1455 并接入 Dot 原生协议。")
               : t("OpenAI 已禁止内嵌 WebView 登录；点击下方按钮将在系统浏览器完成官方 OAuth 授权并自动回传凭据（支持多号无痕登录与代理线路）。")
           }
@@ -20171,7 +20174,8 @@ function renderNativeDirectStageCard(
               ? `<button id="dot-browser-login-btn" class="btn primary" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("重新打开浏览器")}</button>
                  ${state.dotOauthAuthorizeUrl ? `<button id="dot-copy-oauth-url-btn" class="btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("复制授权链接（无痕多号）")}</button>` : ""}
                  <button id="dot-cancel-waiting-btn" class="btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("取消等待")}</button>`
-              : `<button id="dot-browser-login-btn" class="btn primary" type="button" ${cueStageBusy ? "disabled" : ""}>${cueStageBusy ? t("正在发起授权...") : t("打开系统浏览器授权登录")}</button>
+              : `<button id="dot-browser-login-btn" class="btn primary" type="button" ${cueStageBusy ? "disabled" : ""}>${cueStageBusy ? t("正在发起授权...") : iosDot ? dotLabel("授权登录", "Sign in") : t("打开系统浏览器授权登录")}</button>
+                 ${iosDot ? `<button id="dot-external-login-btn" class="btn" type="button" ${cueStageBusy ? "disabled" : ""}>${dotLabel("使用外部浏览器", "External browser")}</button>` : ""}
                  <button id="dot-toggle-paste-btn" class="btn" type="button">${tHtml("手动粘贴回调 / Token")}</button>`
           }
           ${canSwitchWebView ? `<button class="btn" data-provider-id="${escapeHtml(acc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(acc.uuid)}" data-lightweight-enabled="1" type="button">${tHtml("切换网页隔离模式")}</button>` : ""}
@@ -22369,10 +22373,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               }
               ${renderComposerAttachTray(groupAttachedFiles[activeGroup.id] ?? [], "data-remove-group-attach-idx")}
               <textarea
-                id="group-chat-input"
+                id="group-chat-input" aria-label="${tHtml("输入消息，@ 点名…")}"
                 class="group-chat-input"
                 rows="1"
-                placeholder="${isMobilePlatform(state.platform) ? t("输入消息，@ 点名…") : t("输入消息，输入 @ 可点名成员，输入 / 可调出提示词模板（Enter 发送，Shift+Enter 换行）")}"
+                placeholder="${isMobilePlatform(state.platform) ? (getLanguage() === "en" ? "Message" : "输入消息") : t("输入消息，输入 @ 可点名成员，输入 / 可调出提示词模板（Enter 发送，Shift+Enter 换行）")}"
               >${escapeHtml(draftVal)}</textarea>
             </div>
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" ${groupSending ? "disabled" : ""}>${groupSending ? t("发送中…") : t("发送")}</button>
@@ -31094,13 +31098,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
-    document.querySelector("#dot-browser-login-btn")?.addEventListener("click", () => {
+    document.querySelectorAll("#dot-browser-login-btn,#dot-external-login-btn").forEach(btn => btn.addEventListener("click", () => {
       void runCueStageAction(async () => {
         snapshot = await invoke<ManagerSnapshot>("start_dot_browser_login", {
-          uuid: activeCueUuid,
+          uuid: activeCueUuid, external: btn.id === "dot-external-login-btn",
         });
       });
-    });
+    }));
 
     document.querySelector("#dot-cancel-waiting-btn")?.addEventListener("click", () => {
       void runCueStageAction(async () => {

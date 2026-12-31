@@ -357,11 +357,12 @@ async fn start_dot_browser_login(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   uuid: String,
+  external: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以发起 ChatGPT Dot 授权登录".to_string());
   }
-  mgr.start_dot_browser_login(&app, &uuid).await
+  mgr.start_dot_browser_login(&app, &uuid, external.unwrap_or(false)).await
 }
 
 #[tauri::command]

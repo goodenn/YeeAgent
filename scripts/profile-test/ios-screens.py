@@ -1,6 +1,5 @@
 """Run from project root after npm ci with Python Playwright + Chromium. No Tauri actions or network."""
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 import subprocess,shutil,os,re
 src=Path('src/main.ts').read_text()
 def part(a,b):
@@ -8,6 +7,8 @@ def part(a,b):
  return src[i:src.index(b,i)]
 js=src.rsplit('void bootstrap();',1)[0]+"""
 window.__TAURI_INTERNALS__={invoke:async()=>null,convertFileSrc:()=>''};
+window.grow=autoResizeComposerTextarea;
+window.installKeyboard=()=>installIosViewport(()=>{});
 window.currentSheet=()=>modal.kind;
 window.busy=v=>modal.testing=v;
 window.start=()=>{installMobileSheets(()=>modal,requestSheetClose);render()};
@@ -16,6 +17,17 @@ window.preview=(page,lang,theme)=>{
  const provider={id:'muse',enabled:true,name:'Muse · Meta',shortName:'Muse',entryUrl:'https://muse.ai/',verifiedMethods:[]};
  const account={providerId:'muse',uuid:'fixture',alias:'demo.account.with.a.very.long.address@fixture.invalid',authState:'authenticated',autoAlias:true};
  const state=snapshot={platform:'ios',providers:[provider],accounts:[account],settings:{globalShortcut:'',browserBridge:{},computerUse:{},localMcp:{},localGateway:{},broadcastPrompt:'你好',notificationSounds:{},displayScale:1},conflicts:[],groupChats:[],groups:[],activeProviderId:'muse',proxyPools:[],externalAgents:[],notes:[],cloudAccount:{},chatGroups:[],accountGroups:[],promptTemplates:[],announcements:[],providerOrder:['muse']};
+ if(page.startsWith('dot')||page==='room'){
+   provider.id=account.providerId=state.activeProviderId='dot';provider.name=provider.shortName='Dot';
+   state.directChats=[];state.providerOrder=['dot'];account.email=account.alias;
+   if(page==='room'){
+     state.activeGroupId='demo';
+     state.groupChats=[{id:'demo',name:'AI 群聊 Demo',members:[],messages:[]}];
+     modal={kind:'none'};
+     document.querySelector('#app').innerHTML='<div class="mobile-shell wx-mobile">'+renderGroupRightStage(state)+'</div>';
+     autoResizeComposerTextarea(document.querySelector('#group-chat-input'));return;
+   }
+ }
  const initialTab=page;
  """+part('const bridgeCfg = state.settings.browserBridge;\n    const cu = state.settings.computerUse;', 'await setModal(openingModal);')+"""
  const [kind,sub]=page.split(':');
@@ -23,13 +35,18 @@ window.preview=(page,lang,theme)=>{
  const unreadTotal=0,anyGroupNeedsAuth=false,hasAppUpdate=false,root=document.querySelector('#app');
  modal=mobileTab===kind||kind==='start'?{kind:'none'}:['general','appearance','automation','broadcast','notifications','network'].includes(kind)?openingModal:
  {kind,account,providerFilter:'all',statusFilter:'all',rolesDraft:{},adaptersJsonDraft:'',skillContentDraft:'',skillNameDraft:'',skillDescDraft:'',tplNameDraft:'',tplDescDraft:'',serverUrl:'',confirmPassword:'',inviteCode:'',devices:[],resetEmail:'',resetCode:'',resetNewPassword:'',resetConfirmPassword:'',tab:sub||'file',fileExportPassDraft:'',fileImportPassDraft:'',lanPullAddrDraft:'',lanPullPassDraft:'',lanSharePassDraft:'',relayUrlDraft:'',selfHostedInviteDraft:'',selfHostedPassDraft:'',webdavFilenameDraft:'',webdavPassDraft:'',webdavUrlDraft:'',webdavUserDraft:'',cloudConfigImportDraft:'',selectedMembers:[],skillsDraft:[],tplStepsDraft:[],localBrainKeysDraft:[],fetchedModels:[],orderDraft:[],hiddenDraft:[],shortNameDraft:'',entryUrlDraft:'',allowedHostsDraft:'',shortcutDraft:'',tagsDraft:'',peerUuids:[],inviteUrl:'',search:'',selectedAccountKeys:[],selfHostedDevices:[],username:'',password:'',name:'Preview.png',url:'',apiKeyDraft:'',commandDraft:'',argsDraft:'',workdirDraft:'',baseUrlDraft:'',avatarUrlDraft:'',modelDraft:'',contextDraft:'',contentDraft:'',targetGroupDraft:'',renameDraft:'',sourceLabelDraft:'',fileImportJsonDraft:'',webdavSyncPassDraft:'',providerId:'muse',draft:'',proxyDraft:'',nameDraft:'默认代理池',sourceTab:sub||'sub',selectedAccounts:[],accountNodeDraft:{},subNodes:[],proxiesDraft:'',subFilterDraft:'',subUrlDraft:'',timezoneDraft:'',testTargetProviderId:'generic',members:[],selected:[],query:'',notes:[],items:[],files:[],templates:[],agents:[],titleDraft:'',bodyDraft:'',filter:'',authTab:'login',selectedKeys:[],accountKeys:[],groupNameDraft:'',entries:[],group:{members:[],id:'1',name:'Demo'}};
+ if(page.startsWith('dot')){
+   if(page==='dotlogin')account.authState='unauthenticated';
+   modal={kind:'cue-auth',providerId:'dot',uuid:'fixture'};
+ }
  """+part('const mobileBodyHtml =','\n    }\n  } else {\n    syncDesktopNoticeAutoDismiss')+"""
+ autoResizeComposerTextarea(document.querySelector('#cue-direct-input'));
  document.querySelector('.settings-tab-btn.active')?.scrollIntoView({inline:'center',block:'nearest'});
 }
 """
 code=subprocess.run(['node_modules/.bin/esbuild','--bundle','--loader:.css=empty','--loader=ts','--resolve-extensions=.ts,.js,.json','--platform=browser','--define:import.meta.env.DEV=false','--log-level=error'],cwd='.',input=js.replace('from "./','from "./src/').replace("from './","from './src/").replace('import("./','import("./src/').replace('import "./','import "./src/'),text=True,capture_output=True)
 if code.returncode:raise Exception(code.stderr[:600])
-pages='contacts messages me general appearance automation broadcast notifications network proxy-pool proxy-pool:manual add rename dashboard group group-files group-knowledge:context group-knowledge:skills group-knowledge:roles group-knowledge:adapters brain chat-filter-config external-agents custom-provider prompt-templates notes-mobile note-editor note-picker muse-network account-groups command-palette sync sync:lan sync:webdav account confirmRelogin delete-group media-preview'.split()
+pages='dot dotlogin room contacts messages me general appearance automation broadcast notifications network proxy-pool proxy-pool:manual add rename dashboard group group-files group-knowledge:context group-knowledge:skills group-knowledge:roles group-knowledge:adapters brain chat-filter-config external-agents custom-provider prompt-templates notes-mobile note-editor note-picker muse-network account-groups command-palette sync sync:lan sync:webdav account confirmRelogin delete-group media-preview'.split()
 out=Path(os.getenv('OUT','/tmp/shots'));out.mkdir(exist_ok=True)
 def gestures(p):
  p.set_default_timeout(3000)
@@ -104,13 +121,58 @@ def gestures(p):
  check('none')
  print("PASS navigation, swipe order, scroll retention, re-tap, nested sheets, busy, backdrop, pull threshold and draft protection")
 
+def chats(p):
+ p.evaluate("""()=>{
+ const v=new EventTarget();v.scale=1;v.offsetTop=0;v.height=innerHeight;
+ Object.defineProperty(window,'visualViewport',{value:v,configurable:true});
+ window.keyboard=(height,pan,native)=>{
+   v.height=height;v.offsetTop=pan;v.dispatchEvent(new Event('resize'));
+   window.dispatchEvent(new CustomEvent('yee-keyboard',{detail:native/innerWidth}));
+ };
+ window.installKeyboard();
+ }""")
+ count=0
+ for w,h,k in [(430,932,527),(320,568,248),(375,812,410),(393,852,445),(820,1180,744),(932,430,174)]:
+  p.set_viewport_size(dict(width=w,height=h))
+  for lang,theme in [('zh-CN','light'),('en','dark')]:
+   for name in ['dot','room']:
+    p.evaluate('a=>preview(...a)',[name,lang,theme])
+    for visual,pan,native,lines in [(h,0,k,1),(k+44,0,k,1),(k,77,0,4),(k,0,k,6),(h,0,0,0)]:
+     r=p.evaluate("""async ([vh,pan,n,l])=>{
+       const e=document.querySelector('.group-input-row textarea');
+       if(!e)throw Error('missing composer');
+       if(l)e.focus({preventScroll:true});else e.blur();
+       e.value=l>1?'Line\\n'.repeat(l):'';window.grow(e);keyboard(vh,pan,n);
+       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+       const g=e.closest('.group-input-row'),c=document.createElement('canvas').getContext('2d'),style=getComputedStyle(e);
+       c.font=style.fontSize+' '+style.fontFamily;
+       const text=c.measureText(e.placeholder).width+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
+       const rect=g.getBoundingClientRect(),bottom=Math.min(vh,n||vh)+pan;
+       if(rect.bottom>bottom-4||rect.top<pan||text>e.clientWidth+1||e.clientHeight<40||g.scrollWidth>g.clientWidth+1)
+        return [rect.top,rect.bottom,bottom,text,e.clientWidth,e.clientHeight,g.scrollWidth,g.clientWidth];
+       return null
+      }""",[visual,pan,native,lines])
+     if r: failures.append((w,lang,name,visual,pan,lines,r))
+     if w==430 and visual==k+44 and not os.getenv('FAST'):
+      p.screenshot(path=out/f'{w}-{lang}-{name}-keyboard.png',clip=dict(x=0,y=0,width=w,height=k))
+     count+=1
+ print('Keyboard checks:',count)
+
+if os.getenv('WK_EXPORT'):
+ import json
+ bundle=Path(os.environ['WK_EXPORT'])
+ (bundle/'app.js').write_text(re.sub(r'import_meta[0-9]*[.]glob', '(() => ({}))',code.stdout)+'\nwindow.pages='+json.dumps(pages))
+ (bundle/'index.html').write_text("""<!doctype html><html lang="zh-CN" data-platform="ios"><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1"><link rel="stylesheet" href="styles.css"><style>*{transition:none!important;animation:none!important}</style></head><body><div id="app"></div><script src="app.js"></script></body></html>""")
+ shutil.copy('src/styles.css',bundle)
+ raise SystemExit
+from playwright.sync_api import sync_playwright
 with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path=shutil.which('chromium'),args=['--disable-gpu'])
  p=browser.new_page(has_touch=True)
- p.route("**/*",lambda r:r.fulfill(path="public/logos/muse.png") if r.request.url=="https://fixture.invalid/logos/muse.png" else r.abort())
+ p.route("**/*",lambda r:r.fulfill(path="public/logos/"+r.request.url.split("/")[-1]) if r.request.url in ("https://fixture.invalid/logos/muse.png","https://fixture.invalid/logos/dot.png") else r.abort())
  p.on('pageerror',lambda e:print(str(e)[:90]))
  p.set_content('<!doctype html><html lang="zh-CN" data-platform="ios"><head><base href="https://fixture.invalid/"></head><body><div id="app"></div></body></html>')
- p.add_style_tag(content=Path('src/styles.css').read_text()+'*{transition:none!important;animation:none!important}')
+ p.add_style_tag(content=re.sub(r'env\(safe-area-inset-(top|bottom|left|right)[^)]*\)',r'var(--safe-\1,0px)',Path('src/styles.css').read_text())+':root{--safe-top:59px;--safe-bottom:34px}@media(orientation:landscape) and (max-height:500px){:root{--safe-top:0px;--safe-bottom:21px;--safe-left:59px;--safe-right:59px}}'+'*{transition:none!important;animation:none!important}')
  failures=[]; count=0
  p.add_script_tag(content=re.sub(r'import_meta[0-9]*[.]glob', '(() => ({}))',code.stdout))
  gestures(p)
@@ -132,6 +194,7 @@ with sync_playwright() as pw:
      failures.append((w,lang,name,r))
 
     if not os.getenv('FAST') and (w==430 or os.getenv('ALL')):p.screenshot(path=out/f'{w}-{lang}-{name.replace(":", "-")}.png')
+ chats(p)
  browser.close()
 
 assert not failures,failures

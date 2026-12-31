@@ -4,6 +4,7 @@ export function installIosViewport(alignComposer: () => void) {
   const root = document.documentElement;
   const vv = window.visualViewport;
   if (!vv) return;
+  let nativeRatio = 0;
   let frame = 0;
   let settle = 0;
   let previousField: HTMLElement | null = null;
@@ -33,8 +34,11 @@ export function installIosViewport(alignComposer: () => void) {
     const field = document.activeElement as HTMLElement | null;
     const editing = field && (field.matches("input,textarea,select") || field.isContentEditable);
     const zoom = parseFloat(root.style.zoom) || 1;
-    const height = Math.round(vv.height / zoom);
-    const open = !!editing && window.innerHeight - vv.height > 64 && vv.scale <= 1.01;
+    // UIKit and WebKit report the same occlusion on different animation frames.
+    // Use the smaller usable height, never subtract the keyboard twice.
+    const available = Math.min(vv.height, window.innerWidth * nativeRatio || vv.height);
+    const height = Math.floor(available / zoom);
+    const open = !!editing && (window.innerHeight - available > 64 || nativeRatio > 0) && vv.scale <= 1.01;
     root.classList.toggle("ios-kb-open", open);
     root.classList.toggle("ios-kb-short", open && height < 360);
     if (open) {
@@ -56,6 +60,12 @@ export function installIosViewport(alignComposer: () => void) {
     clearTimeout(settle);
     settle = window.setTimeout(schedule, 350);
   };
+  window.addEventListener("yee-keyboard", event => {
+    const ratio = Number((event as CustomEvent).detail);
+    nativeRatio = Number.isFinite(ratio) && ratio > 0 ? ratio : 0;
+    reconcile();
+  });
+  window.addEventListener("pagehide", () => { nativeRatio = 0; });
   vv.addEventListener("resize", reconcile);
   vv.addEventListener("scroll", schedule);
   for (const name of ["resize", "pageshow", "orientationchange"]) window.addEventListener(name, reconcile);

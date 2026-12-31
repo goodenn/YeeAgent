@@ -1,0 +1,27 @@
+set -euo pipefail
+out="$RUNNER_TEMP/preview"
+mkdir -p "$out"
+xcrun simctl list runtimes | tee "$out/runtimes.txt"
+runtime=$(xcrun simctl list runtimes -j | python3 -c 'import sys,json; print(sorted([i["identifier"] for i in json.load(sys.stdin)["runtimes"] if i["isAvailable"] and ".iOS-" in i["identifier"] and int(i["version"].split(".")[0])>=17])[0])')
+id=$(xcrun simctl create "YeeCheck" com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max "$runtime")
+trap 'xcrun simctl shutdown "$id" || true; xcrun simctl delete "$id" || true' EXIT
+defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+xcrun simctl boot "$id"
+app="$RUNNER_TEMP/Preview.app"
+mkdir -p "$app"
+WK_EXPORT="$app" python3 scripts/profile-test/ios-screens.py
+xcrun --sdk iphonesimulator swiftc -parse-as-library -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target "$(uname -m)-apple-ios17.0-simulator" scripts/profile-test/Preview.swift -o "$app/Preview"
+python3 - "$app" <<'PY'
+import plistlib,sys
+with open(sys.argv[1]+'/Info.plist','wb') as f:plistlib.dump(dict(CFBundleIdentifier='local.yee.preview',CFBundleName='Preview',CFBundleExecutable='Preview',CFBundlePackageType='APPL',CFBundleVersion='1',CFBundleShortVersionString='1.0',MinimumOSVersion='17.0',UIDeviceFamily=[1],UILaunchScreen={}),f)
+PY
+codesign --force --sign - "$app"
+xcrun simctl bootstatus "$id" -b
+xcrun simctl install "$id" "$app"
+xcrun simctl launch "$id" local.yee.preview
+dir="$(xcrun simctl get_app_container "$id" local.yee.preview data)/Documents"
+for i in {1..170}; do if [[ -f "$dir/done" || -f "$dir/error" ]]; then break; fi; sleep 1; done
+cp -R "$dir/." "$out/"
+ls -l "$out"
+cat "$out"/*focus.txt
+test -f "$dir/done"
