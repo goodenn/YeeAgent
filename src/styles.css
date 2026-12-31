@@ -21637,3 +21637,9 @@ html[data-theme="dark"] .pool-warn-hint {
   margin:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);padding:4px 8px 7px;
   border-radius:0;box-shadow:none;
 }
+
+#yee-muse-history:empty {display:none}
+#yee-muse-history {padding:6px 12px;color:var(--yee-secondary);font-size:13px;overflow-wrap:anywhere}
+#yee-muse-history summary {cursor:pointer;padding:10px 0;font-weight:500}
+#yee-muse-history p {margin:8px 0 14px;white-space:pre-wrap;color:var(--yee-ink);font-size:15px;line-height:1.5}
+#yee-muse-history:has(details[open]) ~ .group-empty-chat {display:none}

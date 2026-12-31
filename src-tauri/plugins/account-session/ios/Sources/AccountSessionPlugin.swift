@@ -741,6 +741,7 @@ public class AccountSessionPlugin: Plugin {
     do {
       let args = try invoke.parseArgs(UpdateActiveProxyArgs.self)
       DispatchQueue.main.async {
+        MuseWarmPage.shared.discard()
         AccountSessionCoordinator.shared.updateActiveProxy(switchSeq: args.switchSeq, proxyUrl: args.proxyUrl)
         invoke.resolve()
       }
@@ -785,6 +786,7 @@ public class AccountSessionPlugin: Plugin {
         return
       }
       enqueueCookieOp { done in
+        MainActor.assumeIsolated { MuseWarmPage.shared.discard(normUuid) }
         let coordinator = AccountSessionCoordinator.shared
         guard coordinator.beginDeleteProfile(normUuid) else {
           invoke.reject(AccountSessionLanguage.text("目标 Profile 视图尚未销毁", "Target profile view is still active"))
@@ -1091,6 +1093,7 @@ public class AccountSessionPlugin: Plugin {
       let normUuid = args.uuid.lowercased()
 
       enqueueCookieOp { done in
+        MainActor.assumeIsolated { MuseWarmPage.shared.discard(normUuid) }
         let (parsedCookies, replaceConflicts, _) = Self.parseIncomingCookies(args: args, defaultUrl: defaultUrl)
         if parsedCookies.isEmpty {
           invoke.reject(AccountSessionLanguage.text("未生成可写入 iOS 容器的 Cookie，请检查粘贴格式", "No valid cookies found for iOS profile. Check format."))

@@ -524,6 +524,91 @@ final class AccountSessionCoordinator {
   }
 }
 
+// One short-lived detached view. Never retain a controller, timer, bridge
+// receiver, popup, or an unverified login page across presentations.
+@MainActor
+final class MuseWarmPage: NSObject, WKHTTPCookieStoreObserver, WKNavigationDelegate {
+  static let shared = MuseWarmPage()
+  private var slot: (view: WKWebView, spec: MobileAccountSessionSpec, until: TimeInterval)?
+  private var expiry: Timer?
+
+  private override init() {
+    super.init()
+    for name in [UIApplication.didReceiveMemoryWarningNotification,
+                 UIApplication.didEnterBackgroundNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(releasePage(_:)), name: name, object: nil)
+    }
+  }
+
+  @objc private func releasePage(_ note: Notification) { discard() }
+
+  func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+    if slot?.view.configuration.websiteDataStore.httpCookieStore === cookieStore { discard() }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    if slot?.view === webView { discard() }
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    decisionHandler(.cancel)
+    if slot?.view === webView { discard() }
+  }
+
+  private func detach() {
+    expiry?.invalidate()
+    expiry = nil
+    slot?.view.configuration.websiteDataStore.httpCookieStore.remove(self)
+    slot?.view.navigationDelegate = nil
+    slot = nil
+  }
+
+  func discard(_ uuid: String? = nil) {
+    guard let held = slot, uuid == nil || held.spec.uuid == uuid?.lowercased() else { return }
+    detach()
+    held.view.stopLoading()
+    held.view.removeFromSuperview()
+  }
+
+  func park(_ view: WKWebView, spec: MobileAccountSessionSpec) {
+    discard()
+    view.endEditing(true)
+    view.removeFromSuperview()
+    view.uiDelegate = nil
+    view.navigationDelegate = self
+    let bridge = view.configuration.userContentController
+    bridge.removeAllScriptMessageHandlers()
+    view.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+    slot = (view, spec, ProcessInfo.processInfo.systemUptime + 90)
+    view.configuration.websiteDataStore.httpCookieStore.add(self)
+    expiry = Timer.scheduledTimer(timeInterval: 90, target: self,
+      selector: #selector(expired(_:)), userInfo: nil, repeats: false)
+  }
+
+  @objc private func expired(_ timer: Timer) { if expiry === timer { discard() } }
+
+  func take(_ spec: MobileAccountSessionSpec) -> WKWebView? {
+    guard let held = slot else { return nil }
+    let old = held.spec
+    guard #available(iOS 17.0, *), spec.providerId == "muse", old.uuid == spec.uuid,
+          old.proxyUrl == spec.proxyUrl, old.allowedHosts == spec.allowedHosts,
+          old.timezone == spec.timezone, old.timezoneInitScript == spec.timezoneInitScript,
+          old.desktopBridgeScript == spec.desktopBridgeScript, old.autoAlias == spec.autoAlias,
+          old.expectedEmail == spec.expectedEmail, old.entryUrl == spec.entryUrl,
+          ProcessInfo.processInfo.systemUptime < held.until, !held.view.isLoading,
+          held.view.configuration.websiteDataStore.identifier == UUID(uuidString: spec.uuid),
+          let url = held.view.url, url.scheme == "https",
+          ["muse.ai", "www.muse.ai"].contains(url.host?.lowercased() ?? ""),
+          AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: spec.allowedHosts),
+          AccountSessionCoordinator.shared.mayReadProfile(spec.uuid),
+          AccountSessionCoordinator.shared.isCurrent(spec.switchSeq, spec.viewInstanceId)
+    else { discard(); return nil }
+    detach()
+    return held.view
+  }
+}
+
 final class AccountWebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
   private var currentSpec: MobileAccountSessionSpec
   private var committedSent = false
@@ -555,13 +640,65 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   const actions='button,a,[role="tab"],[role="button"],input[type="file"],[tabindex="0"],svg';
   let previous = null, observing = null;
   const resize = new ResizeObserver(update);
+  // Keep the page's DOM order and event handlers. Only move two independent
+  // rows when the bottom toolbar and chat editor are both unambiguous.
+  function findTabs(width,bottom) {
+    for (const item of document.querySelectorAll('nav,[role="navigation"],[role="tablist"],button,[role="tab"]')) {
+      const first=item.getBoundingClientRect();
+      if (!first.width || first.bottom<bottom-190 || first.top>bottom) continue;
+      for (let bar=item;bar && bar!==document.body;bar=bar.parentElement) {
+        const r=bar.getBoundingClientRect();
+        if (r.height>135) break;
+        if (r.width<width*.76 || r.height<28 || bar.querySelector(fields)) continue;
+        const icons=Array.from(bar.querySelectorAll('button,a,[role="tab"],[role="button"]'))
+          .filter(el=>!el.parentElement?.closest('button,a,[role="tab"],[role="button"]'))
+          .map(el=>el.getBoundingClientRect()).filter(box=>box.width>10 && box.height>10);
+        if(icons.length===6 && Math.max(...icons.map(b=>b.top))-Math.min(...icons.map(b=>b.top))<16)
+          return bar;
+      }
+    }
+    return null;
+  }
+  function restingLayout(width,bottom) {
+    const bar=findTabs(width,bottom);
+    if(!bar) return;
+    const b=bar.getBoundingClientRect();
+    for (const field of document.querySelectorAll(fields)) {
+      if (field.closest('dialog,[role="dialog"],[role="search"],[aria-modal="true"]')) continue;
+      const f=field.getBoundingClientRect();
+      if(f.width<60 || f.height<10 || f.bottom<bottom-215) continue;
+      for(let dock=field.parentElement;dock && dock!==document.body;dock=dock.parentElement){
+        const d=dock.getBoundingClientRect();
+        if(d.height>155 || dock.contains(bar)) break;
+        if(d.width<width*.72 || d.height<30 || d.bottom-f.bottom>44 ||
+           dock.querySelectorAll(actions).length<2 || b.bottom<d.top) continue;
+        const target=bottom-Math.max(6,Math.min(40,bottom-Math.max(b.bottom,d.bottom)));
+        const tabEnd=target-d.height-5;
+        if(tabEnd-b.height<Math.min(b.top,d.top)-60) return;
+        for(const [el,dy] of [[bar,tabEnd-b.bottom],[dock,target-d.bottom]]){
+          if(getComputedStyle(el).translate!=='none'){restore();return}
+          set(el,'transition','none');set(el,'translate','0 '+Math.round(dy)+'px');
+        }
+        const newField=field.getBoundingClientRect(), newTab=bar.getBoundingClientRect();
+        const hit=document.elementFromPoint(newField.left+newField.width/2,newField.top+newField.height/2);
+        const tabHit=document.elementFromPoint(newTab.left+newTab.width*.25,newTab.top+newTab.height/2);
+        if (!hit || !dock.contains(hit) || !tabHit || !bar.contains(tabHit) ||
+            newTab.bottom>dock.getBoundingClientRect().top || newField.bottom>bottom) restore();
+        return;
+      }
+    }
+  }
   function sync() {
     raf = 0;
     restore();
     const height = Math.min(vv.height,nativeHeight || vv.height);
     const bottom = vv.offsetTop + height;
     const width = vv.width;
-    if ((!nativeHeight && innerHeight - vv.height < 100) || width>600 || height<210 || vv.scale>1.02) {
+    if (width>600 || height<210 || vv.scale>1.02) {
+      previous=null;resize.disconnect();observing=null;return;
+    }
+    if (!nativeHeight && innerHeight - vv.height < 100) {
+      restingLayout(width,bottom);
       previous=null;resize.disconnect();observing=null;return;
     }
     // A send may replace the editor before the keyboard starts dismissing.
@@ -590,7 +727,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     previous=e;
     if (observing!==dock) {resize.disconnect();resize.observe(dock);observing=dock}
     const gap=bottom-rect.bottom;
-    if (gap<26 || gap>Math.min(210,height*.55)) return;
+    const toolbar=findTabs(width,bottom);
+    if(toolbar && !toolbar.contains(dock) && !dock.contains(toolbar)) {
+      set(toolbar,'visibility','hidden');set(toolbar,'pointer-events','none');
+    }
+    if (Math.abs(gap-7)<3 || gap < -440 || gap>Math.min(230,height*.6)) return;
     // Hit-test the full tab strip including bars higher than the end of the editor.
     const tabs=new Set();
     for (const dy of [6,22,44,68]) {
@@ -615,7 +756,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       if(r.height>rect.height+64 || r.top<rect.top-42) break;
       mover=el;
     }
-    const offset=Math.round(gap-8);
+    const offset=Math.round(gap-7);
     set(mover,'transition','none');
     if(getComputedStyle(mover).translate==='none') set(mover,'translate','0 '+offset+'px');
     else {
@@ -625,12 +766,18 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     set(mover,'z-index','10');
     const moved=e.getBoundingClientRect();
     const hit=document.elementFromPoint(moved.left+moved.width/2,moved.top+moved.height/2);
-    if (!hit || !dock.contains(hit) || Math.abs(dock.getBoundingClientRect().bottom-bottom+8)>3) restore();
+    if (!hit || !dock.contains(hit) || Math.abs(dock.getBoundingClientRect().bottom-bottom+7)>3) restore();
   }
   function update(){
     if (!raf) raf=requestAnimationFrame(sync);
     clearTimeout(timer);timer=setTimeout(sync,350);
   }
+  const initial = new MutationObserver(() => {
+    if (document.querySelector(fields)) update();
+  });
+  initial.observe(document.documentElement,{childList:true,subtree:true});
+  setTimeout(()=>initial.disconnect(),8000);
+  update();
   window.yeeMuseKeyboard = h => {nativeHeight=h;update()};
   vv.addEventListener('resize',update);
   vv.addEventListener('scroll',update);
@@ -640,10 +787,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 """#
   private static let hintWorld = WKContentWorld.world(name: "YeeAgent.MuseLabel")
 
-  private func installLoginLabel(_ controller: WKUserContentController) {
+  private func installLoginLabel(_ controller: WKUserContentController, inject: Bool = true) {
     guard currentSpec.providerId == "muse", currentSpec.autoAlias else { return }
     controller.removeScriptMessageHandler(forName: "museLabel", contentWorld: Self.hintWorld)
     controller.add(WeakScriptMessageProxy(self), contentWorld: Self.hintWorld, name: "museLabel")
+    guard inject else { return }
     controller.addUserScript(WKUserScript(source: Self.loginLabelScript, injectionTime: .atDocumentStart,
       forMainFrameOnly: true, in: Self.hintWorld))
   }
@@ -1226,7 +1374,14 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       )
     }
 
-    let wv = WKWebView(frame: .zero, configuration: config)
+    let cached = MuseWarmPage.shared.take(spec)
+    let wv = cached ?? WKWebView(frame: .zero, configuration: config)
+    if cached != nil {
+      let bridge = wv.configuration.userContentController
+      installLoginLabel(bridge, inject: false)
+      bridge.add(WeakScriptMessageProxy(self), name: "diehaoDesktop")
+      bridge.add(WeakScriptMessageProxy(self), name: "maamDownload")
+    }
     wv.navigationDelegate = self
     wv.uiDelegate = self
     wv.allowsBackForwardNavigationGestures = true
@@ -1241,7 +1396,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     ])
     mainWebView = wv
 
-    if let entryUrl = URL(string: spec.entryUrl) {
+    if cached != nil, let current = wv.url {
+      committedSent = true
+      spinner.stopAnimating()
+      wv.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+      wv.evaluateJavaScript("window.yeeMuseKeyboard?.(0)", in: nil, in: Self.hintWorld, completionHandler: nil)
+      AccountSessionCoordinator.shared.emitPageCommitVisible(spec: spec, url: current.absoluteString)
+      wv.evaluateJavaScript("document.readyState") { [weak self, weak wv] result, error in
+        guard let self, let wv, self.ownsView(wv, spec: spec) else { return }
+        if error != nil || result as? String == nil {
+          if let entry = URL(string: spec.entryUrl) { wv.load(URLRequest(url: entry)) }
+        } else { self.runProbeTick() }
+      }
+    } else if let entryUrl = URL(string: spec.entryUrl) {
       spinner.startAnimating()
       if #available(iOS 17.0, *) {
         // The native persistent store is the only credential source on iOS 17+.
@@ -1482,6 +1649,18 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     probeTimer = nil
     cancelAllDownloads()
     let spec = currentSpec
+    if #available(iOS 17.0, *), spec.providerId == "muse", !securityPaused,
+       !isConnectorOAuthMain, hasConfirmedAuth, consecutiveLoggedOutCount == 0, committedSent,
+       let web = mainWebView, !web.isLoading, ownsView(web), let url = web.url,
+       ["muse.ai", "www.muse.ai"].contains(url.host?.lowercased() ?? ""),
+       url.scheme == "https", url.query == nil, url.fragment == nil,
+       !["login", "logout", "auth", "callback", "challenge"].contains(where: { url.path.lowercased().contains($0) }),
+       let entry = URL(string: spec.entryUrl), entry.query == nil, entry.fragment == nil,
+       (entry.path == "/" || entry.path.isEmpty || entry.path == url.path),
+       UIApplication.shared.applicationState == .active {
+      mainWebView = nil
+      MuseWarmPage.shared.park(web, spec: spec)
+    }
     AccountSessionCoordinator.shared.emitActivityClosed(spec: spec)
     dismiss(animated: true)
   }

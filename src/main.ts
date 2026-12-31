@@ -11837,6 +11837,11 @@ async function setModal(
   imeComposing = false;
   pendingRenderAfterComposition = false;
   modal = next;
+  museHistoryEpoch++;
+  museHistory = null;
+  if (next.kind === "cue-auth" && next.providerId === "muse" && snapshot?.platform === "ios") {
+    scheduleMuseHistory(next.uuid);
+  }
   const targetOverlay = isDesktopEnv ? computeDesktopOverlayShouldHide() : isActive;
   const overlayChanged = wasActive !== isActive || lastSyncedDesktopOverlayActive !== targetOverlay;
 
@@ -11924,6 +11929,46 @@ function rememberMuseMode(uuid: string, native: boolean) {
   } catch { /* Existing backend setting is still authoritative. */ }
 }
 let navSwitchGen = 0;
+let museHistoryEpoch = 0;
+let museHistory: { uuid: string; topic: string; html: string } | null = null;
+
+function scheduleMuseHistory(uuid: string, manual = false) {
+  const epoch = ++museHistoryEpoch;
+  const chat = () => snapshot?.cueDirectChats?.find(c => c.providerId === "muse" && c.accountUuid === uuid);
+  const topic = chat()?.activeTopicId ?? "";
+  const current = () => epoch === museHistoryEpoch && modal.kind === "cue-auth" &&
+    modal.providerId === "muse" && modal.uuid === uuid && (chat()?.activeTopicId ?? "") === topic &&
+    snapshot?.accounts.some(a => a.providerId === "muse" && a.uuid === uuid &&
+      a.lightweightChat && a.authState === "authenticated");
+  // Local messages paint first. No polling, background accounts or writes to the transcript.
+  window.setTimeout(async () => {
+    if (!current() || document.hidden || pendingDirectSubmissions.has("muse:" + uuid) ||
+        chat()?.messages.some(m => ["sending","streaming","queued"].includes(m.status))) return;
+    const present = (html: string) => {
+      if (!current()) return;
+      museHistory = { uuid, topic, html };
+      const area = document.querySelector<HTMLElement>("#yee-muse-history");
+      if (!area) return;
+      const scroller = area.parentElement;
+      const height = scroller?.scrollHeight ?? 0;
+      const offset = scroller?.scrollTop ?? 0;
+      area.innerHTML = html;
+      if (manual) area.scrollIntoView({ block: "start" });
+      else if (scroller && offset > 0) scroller.scrollTop = offset + scroller.scrollHeight - height;
+    };
+    if (manual) present(tHtml("正在同步…"));
+    try {
+      const rows = await invoke<[string, string][]>("recent_muse_text", { uuid });
+      if (!current()) return;
+      if (!rows.length) { present(manual ? tHtml("暂无远端文字记录") : ""); return; }
+      const messages = rows.map(([role, text]) =>
+        `<p><strong>${role === "user" ? tHtml("我") : "Muse"}</strong> ${escapeHtml(text)}</p>`).join("");
+      present(`<details ${manual || !chat()?.messages.length ? "open" : ""}><summary>${tHtml("Muse 最近记录")} · ${rows.length}</summary>${messages}</details>`);
+    } catch {
+      if (manual) present(tHtml("同步失败，本地对话已保留。可打开网页查看。"));
+    }
+  }, manual ? 0 : 500);
+}
 
 async function callCommand(
   cmd: string,
@@ -19654,6 +19699,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
             <div class="yee-chat-tools">
               <button id="direct-search-toggle-btn" type="button">${ICON_SEARCH}${tHtml("搜索当前对话")}</button>
               <button id="cue-direct-new-topic-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${ICON_EDIT}${tHtml("新对话")}</button>
+              ${compactMuse ? `<button id="yee-muse-sync" type="button" ${hasBusyMsg ? "disabled" : ""}>${ICON_REFRESH}${tHtml("同步最近记录")}</button>` : ""}
               <button id="cue-refresh-status-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${ICON_REFRESH}${tHtml("刷新额度与连接状态")}</button>
               ${compactDot ? `<button id="dot-logout-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出当前账号")}</button>` : ""}
             </div>
@@ -19687,7 +19733,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       }
       ${cfg.drawerHtml ?? ""}
       ${cueStageError ? `<div class="update-error-box cue-direct-err" role="alert">${escapeHtml(tBackend(cueStageError))}</div>` : ""}
-      <div class="group-messages" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${renderHistory(page)}${msgsHtml}</div>
+      <div class="group-messages" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${compactMuse && state.platform === "ios" ? `<div id="yee-muse-history">${museHistory?.uuid === cfg.uuid && museHistory.topic === (directChat?.activeTopicId ?? "") ? museHistory.html : ""}</div>` : ""}${renderHistory(page)}${msgsHtml}</div>
       <div class="group-composer cue-direct-composer">
         <input id="direct-file-input" type="file" multiple hidden />
         <div id="direct-slash-menu" class="group-mention-menu slash-menu" hidden></div>
@@ -30901,6 +30947,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
+    document.querySelector("#yee-muse-sync")?.addEventListener("click", () => scheduleMuseHistory(activeCueUuid, true));
     const switchBackToWebView = async () => {
       if (modal.kind === "cue-auth") {
         await setModal({ kind: "none" });
@@ -31329,6 +31376,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const text = [baseText, attachBlock].filter(Boolean).join("\n\n");
       if (pendingDirectSubmissions.has(activeDraftKey)) return;
       pendingDirectSubmissions.add(activeDraftKey);
+      if (activeDirectPid === "muse") museHistoryEpoch++;
       try {
         await submitPrepared();
       } catch (error) {

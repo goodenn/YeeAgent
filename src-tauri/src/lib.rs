@@ -596,6 +596,20 @@ async fn batch_set_lightweight_chat(
 }
 
 #[tauri::command]
+async fn recent_muse_text(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+) -> Result<Vec<(String, String)>, String> {
+  if webview.label() != "manager" || !cfg!(target_os = "ios") {
+    return Err("仅限 iOS 账号管理页".into());
+  }
+  tokio::time::timeout(std::time::Duration::from_secs(15), mgr.recent_muse_text(&app, &uuid))
+    .await.map_err(|_| "同步超时，已保留本地对话".to_string())?
+}
+
+#[tauri::command]
 async fn send_direct_message(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -4736,6 +4750,7 @@ pub fn run() {
       set_account_lightweight_chat,
       prewarm_account,
       batch_set_lightweight_chat,
+      recent_muse_text,
       send_direct_message,
       resolve_direct_approval,
       clear_direct_chat,

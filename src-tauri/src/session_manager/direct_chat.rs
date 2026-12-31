@@ -2314,6 +2314,35 @@ impl SessionManager {
     self.send_direct_message(app, "cue", raw_uuid, raw_content, None).await
   }
 
+  pub async fn recent_muse_text(
+    &self, app: &AppHandle, raw_uuid: &str,
+  ) -> Result<Vec<(String, String)>, String> {
+    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的 Muse 账号".to_string())?;
+    let key = AccountKey { provider_id: ProviderId::muse(), uuid };
+    let resolve = |locked: &InnerState| -> Result<_, String> {
+      let acc = locked.store.accounts.iter().find(|a|
+        a.uuid == key.uuid && a.provider_id == key.provider_id && a.lightweight_chat
+          && a.auth_state == AuthState::Authenticated
+      ).ok_or_else(|| "请先登录 Muse".to_string())?;
+      let chat = locked.store.cue_direct_chats.iter().find(|c|
+        c.provider_id.as_ref() == Some(&key.provider_id) && c.account_uuid == key.uuid);
+      let thread = chat.and_then(|c| c.thread_url.clone());
+      let session = thread.as_deref().and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url);
+      if thread.is_some() && session.is_none() { return Err("无法确认对应的 Muse 会话".into()); }
+      Ok((Self::resolve_account_effective_proxy(&locked.store, acc)?, session,
+          chat.and_then(|c| c.active_topic_id.clone())))
+    };
+    let target = { let locked = self.inner.lock().await; resolve(&locked)? };
+    let cookie = self.read_protocol_cookie_header_for_key(app, &key).await?;
+    if cookie.trim().is_empty() { return Err("请先登录 Muse".into()); }
+    let rows = crate::protocol_muse::recent_muse_text(target.0.as_ref(), &cookie, target.1.as_deref()).await?;
+    #[cfg(target_os = "ios")]
+    self.validate_ios_profile_key(&key).await?;
+    let locked = self.inner.lock().await;
+    if resolve(&locked)? != target { return Err("Muse 会话已切换".into()); }
+    Ok(rows)
+  }
+
   pub async fn sync_muse_direct_task_from_remote(
     self: &Arc<Self>,
     app: &AppHandle,

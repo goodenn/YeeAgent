@@ -22,7 +22,7 @@ for (const pid of ["muse", "dot"]) {
       state: { platform: "ios" }, snapshot: { accounts: [], cueDirectChats: [] },
       activeDirectPid: pid, activeCueUuid: "one", activeDraftKey: key,
       modal: { kind: "cue-auth", providerId: pid, uuid: "one" },
-      pendingDirectSubmissions: new Set(), navSwitchGen: 0, cueDirectSending: false,
+      museHistoryEpoch: 0, pendingDirectSubmissions: new Set(), navSwitchGen: 0, cueDirectSending: false,
       cueDirectInput: null, cueDirectDrafts: { [key]: "你好" }, directAttachedFiles: {},
       document: { querySelector: () => null }, t: x => x, forceChatScrollBottomKeys: new Set(),
       cueStageError: "", rerenderPreservingScroll() {}, acceptSnapshot() {}, calls: [],
@@ -74,3 +74,30 @@ for (const mode of ["stale", "change", "hidden", "ime", "valid", "unchanged", "b
   assert.equal(ctx.pendingRenderAfterComposition, mode === "ime");
 }
 console.log("21 direct submit/resume cases passed");
+
+const historyCode = handler("function scheduleMuseHistory(", "\n\nasync function callCommand(", "scheduleMuseHistory");
+for (const mode of ["ok","account","topic","switched","hidden","busy","expired","login"]) {
+  const chat = {providerId:"muse",accountUuid:"a",activeTopicId:"one",messages:[]};
+  const ctx = {
+    modal:{kind:"cue-auth",providerId:"muse",uuid:"a"}, museHistoryEpoch:0, museHistory:null,
+    snapshot:{cueDirectChats:[chat],accounts:[{providerId:"muse",uuid:"a",lightweightChat:true,authState:"authenticated"}]},
+    window:{setTimeout(fn){ctx.cb=fn;}},document:{hidden:mode==="hidden",querySelector(){return null;}},
+    pendingDirectSubmissions:new Set(mode==="busy"?["muse:a"]:[]),tHtml:x=>x,
+    escapeHtml:x=>x.replaceAll("<","&lt;"),calls:0,
+    async invoke(command,{uuid}) {
+      ctx.calls++;
+      if(mode==="account")ctx.modal.uuid="b";
+      if(mode==="topic")chat.activeTopicId="two";
+      if(mode==="expired")ctx.museHistoryEpoch++;
+      if(mode==="login")ctx.snapshot.accounts[0].authState="logged_out";
+      return [["assistant","<script>hello"]];
+    }
+  };
+  vm.runInNewContext(historyCode,ctx)("a");
+  if(mode==="switched")ctx.modal.uuid="b";
+  await ctx.cb();
+  assert.equal(ctx.calls,["hidden","busy","switched"].includes(mode)?0:1,mode);
+  assert.equal(!!ctx.museHistory,mode==="ok",mode);
+  if(ctx.museHistory)assert.ok(ctx.museHistory.html.includes("&lt;script>"));
+}
+console.log("8 Muse history isolation cases passed");

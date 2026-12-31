@@ -9601,6 +9601,73 @@ async fn send_on_connected_muse(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn history_prompt(entry: &Value) -> Option<String> {
+  let payload = entry.get("payload").unwrap_or(entry);
+  ["display_text", "content", "text", "items"].iter().find_map(|k| {
+    payload.get(*k).or_else(|| entry.get(*k)).and_then(extract_muse_value_text)
+  })
+}
+
+fn matching_history_reply<'a>(entries: &[&'a Value], hint: Option<&str>) -> Option<Vec<&'a Value>> {
+  let wanted = hint?.trim();
+  if wanted.is_empty() { return None; }
+  let mut matches = entries.iter().enumerate().filter(|(_, e)|
+    history_entry_role(e) == "user" && history_prompt(e).as_deref() == Some(wanted));
+  let (start, user) = matches.next()?;
+  if matches.next().is_some() { return None; }
+  let replies: Vec<_> = entries[start+1..].iter().copied()
+    .take_while(|e| history_entry_role(e) != "user")
+    .filter(|e| history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation")
+    .filter(|e| !muse_execution_id(user).zip(muse_execution_id(e)).is_some_and(|(a,b)| a != b))
+    .filter(|e| !muse_origin(user).zip(muse_origin(e)).is_some_and(|(a,b)| a != b))
+    .collect();
+  (!replies.is_empty()).then_some(replies)
+}
+
+#[test]
+fn exact_history_hint_stops_at_next_user_and_rejects_duplicates() {
+  let hist = serde_json::json!([
+    {"role":"user","content":"abc"}, {"role":"assistant","content":"first"},
+    {"role":"user","content":"abcdef"}, {"role":"assistant","content":"second"},
+    {"role":"user","content":"abcdef"}, {"role":"assistant","content":"third"}
+  ]);
+  let rows = muse_history_entries_sorted(&hist);
+  assert_eq!(matching_history_reply(&rows, Some("abc")).unwrap().len(), 1);
+  assert!(matching_history_reply(&rows, Some("abcdef")).is_none());
+  assert!(matching_history_reply(&rows, Some("ab")).is_none());
+  assert!(matching_history_reply(&rows, None).is_none());
+}
+
+// Read-only preview, deliberately isolated from prompts and local turn receipts.
+pub(crate) async fn recent_muse_text(
+  proxy_url: Option<&url::Url>, cookie: &str, session_id: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+  let client = build_protocol_http_client(proxy_url, 12)?;
+  let mut conn = match connect_muse_noise(&client, proxy_url, cookie).await {
+    ProtocolOutcome::Ok(conn) => conn,
+    _ => return Err("暂时无法连接 Muse，请检查账号登录状态。".into()),
+  };
+  let path = muse_history_path_with_limit(session_id, 30);
+  let (status, history) = conn.unary_json(SERVICE_DAEMON, "GET", &path, &[], Duration::from_secs(8))
+    .await.map_err(|_| "暂时无法读取 Muse 历史记录".to_string())?;
+  if !(200..300).contains(&status) { return Err("Muse 历史记录暂不可用".into()); }
+  let mut rows = Vec::new();
+  for entry in muse_history_entries_sorted(&history) {
+    let role = history_entry_role(entry);
+    let text = match role.as_str() {
+      "user" => history_prompt(entry).unwrap_or_default(),
+      "assistant" => extract_muse_reply_text_from_entries(&[entry]),
+      _ => continue,
+    };
+    if !text.trim().is_empty() {
+      let mut preview: String = text.chars().take(4000).collect();
+      if preview.len() < text.len() { preview.push('…'); }
+      rows.push((role, preview));
+    }
+  }
+  Ok(rows)
+}
+
 pub async fn fetch_latest_muse_history_reply(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
@@ -9639,46 +9706,8 @@ pub async fn fetch_latest_muse_history_reply(
 
   let all_entries = muse_history_entries_sorted(&hist_val);
   let clean_hint = prompt_hint.map(str::trim).filter(|s| !s.is_empty());
-  let hint_prefix: String = clean_hint
-    .map(|h| h.chars().take(48).collect())
-    .unwrap_or_default();
-
-  let mut chosen_user_idx: Option<usize> = None;
-  if !hint_prefix.is_empty() {
-    for (idx, entry) in all_entries.iter().enumerate().rev() {
-      if history_entry_role(entry) == "user" {
-        let user_txt = extract_muse_reply_text_from_entries(&[*entry]);
-        if user_txt.contains(&hint_prefix) || hint_prefix.contains(user_txt.trim()) {
-          chosen_user_idx = Some(idx);
-          break;
-        }
-      }
-    }
-  }
-  if chosen_user_idx.is_none() {
-    chosen_user_idx = all_entries
-      .iter()
-      .enumerate()
-      .rev()
-      .find(|(_, e)| history_entry_role(e) == "user")
-      .map(|(i, _)| i);
-  }
-
-  let turn_entries: Vec<&Value> = match chosen_user_idx {
-    Some(ui) => all_entries[ui + 1..]
-      .iter()
-      .copied()
-      .filter(|e| {
-        history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation"
-      })
-      .collect(),
-    None => all_entries
-      .iter()
-      .copied()
-      .filter(|e| {
-        history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation"
-      })
-      .collect(),
+  let Some(turn_entries) = matching_history_reply(&all_entries, clean_hint) else {
+    return ProtocolOutcome::FallbackWebView("无法唯一匹配 Muse 历史轮次，保留当前消息。".into());
   };
 
   let now = Instant::now();
