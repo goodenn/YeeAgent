@@ -780,10 +780,7 @@ public class AccountSessionPlugin: Plugin {
           invoke.resolve()
         }
         if #available(iOS 17.0, *) {
-          WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
-            guard uuids.contains(parsedUuid) else { finish(nil); return }
-            WKWebsiteDataStore.remove(forIdentifier: parsedUuid) { error in finish(error) }
-          }
+          ProfileStorePurge.remove(parsedUuid, completion: finish)
         } else {
           finish(nil)
         }

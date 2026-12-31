@@ -59,7 +59,7 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8765/ >/dev/null || { cat /tmp/yeeagent-profile-test.log; exit 1; }
-          swiftc -parse-as-library -target x86_64-apple-macos14.0 scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
+          swiftc -parse-as-library -target x86_64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
           /tmp/yeeagent-webkit-tests
       - name: Prepare native iOS tools
         timeout-minutes: 30

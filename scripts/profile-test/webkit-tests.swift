@@ -65,7 +65,7 @@ func assertProfile(_ value: [String: String], _ expected: String, _ stage: Strin
 @available(macOS 14.0, *)
 func remove(_ id: UUID) throws {
   let _: Void = try waitFor { callback in
-    WKWebsiteDataStore.remove(forIdentifier: id) { error in
+    ProfileStorePurge.remove(id) { error in
       if let error { callback(.failure(error)) } else { callback(.success(())) }
     }
   }
@@ -88,7 +88,7 @@ func testMobileLayout() throws {
     }
     let observed = result as? String ?? ""
     guard observed == "PASS layout \(width)" else { throw TestFailure.assertion("Mobile layout \(width): \(observed)") }
-    print(observed)
+    FileHandle.standardError.write(Data((observed + "\n").utf8))
   }
 }
 
