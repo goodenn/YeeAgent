@@ -1,0 +1,47 @@
+# Codemagic CI: build the unsigned iOS IPA for YeeAgent (Tauri 2).
+# Mirrors the ios-unsigned job in .github/workflows/release.yml:
+# Node 22 + Rust stable (aarch64-apple-ios) + xcodegen, then the repo's
+# own scripts/build-ios-ipa.sh (tauri ios init + tauri ios build --no-sign).
+# No code signing is configured; the IPA is unsigned (sideload / self-sign).
+workflows:
+  ios-unsigned:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+      xcode: latest
+      vars:
+        DIEHAO_EDITION: "official"
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/.cargo/registry
+        - ~/.cargo/git
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Install Rust toolchain
+        script: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          fi
+          source "$HOME/.cargo/env"
+          rustup target add aarch64-apple-ios
+          rustc --version
+      - name: Install xcodegen
+        script: brew install xcodegen
+      - name: Install JS dependencies
+        script: npm ci
+      - name: Build unsigned IPA
+        script: |
+          source "$HOME/.cargo/env"
+          bash scripts/build-ios-ipa.sh
+    artifacts:
+      - artifacts/ios/*.ipa
