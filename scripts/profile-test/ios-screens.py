@@ -1,0 +1,60 @@
+"""Run from project root after npm ci with Python Playwright + Chromium. No Tauri actions or network."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import subprocess,shutil,os,re
+src=Path('src/main.ts').read_text()
+def part(a,b):
+ i=src.index(a)
+ return src[i:src.index(b,i)]
+js=src.rsplit('void bootstrap();',1)[0]+"""
+window.preview=(page,lang,theme)=>{
+ setLanguage(lang);document.documentElement.dataset.theme=theme;
+ const provider={id:'muse',enabled:true,name:'Muse · Meta',shortName:'Muse',entryUrl:'https://muse.ai/',verifiedMethods:[]};
+ const account={providerId:'muse',uuid:'fixture',alias:'demo.account.with.a.very.long.address@fixture.invalid',authState:'authenticated',autoAlias:true};
+ const state=snapshot={platform:'ios',providers:[provider],accounts:[account],settings:{globalShortcut:'',browserBridge:{},computerUse:{},localMcp:{},localGateway:{},broadcastPrompt:'你好',notificationSounds:{},displayScale:1},conflicts:[],groupChats:[],groups:[],activeProviderId:'muse',proxyPools:[],externalAgents:[],notes:[],cloudAccount:{},chatGroups:[],accountGroups:[],promptTemplates:[],announcements:[],providerOrder:['muse']};
+ const initialTab=page;
+ """+part('const bridgeCfg = state.settings.browserBridge;\n    const cu = state.settings.computerUse;', 'await setModal(openingModal);')+"""
+ const [kind,sub]=page.split(':');
+ mobileTab=['contacts','me','messages'].includes(kind)?kind:'me';
+ const unreadTotal=0,anyGroupNeedsAuth=false,hasAppUpdate=false,root=document.querySelector('#app');
+ modal=mobileTab===kind?{kind:'none'}:['general','appearance','automation','broadcast','notifications','network'].includes(kind)?openingModal:
+ {kind,account,providerFilter:'all',statusFilter:'all',rolesDraft:{},adaptersJsonDraft:'',skillContentDraft:'',skillNameDraft:'',skillDescDraft:'',tplNameDraft:'',tplDescDraft:'',serverUrl:'',confirmPassword:'',inviteCode:'',devices:[],resetEmail:'',resetCode:'',resetNewPassword:'',resetConfirmPassword:'',tab:sub||'file',fileExportPassDraft:'',fileImportPassDraft:'',lanPullAddrDraft:'',lanPullPassDraft:'',lanSharePassDraft:'',relayUrlDraft:'',selfHostedInviteDraft:'',selfHostedPassDraft:'',webdavFilenameDraft:'',webdavPassDraft:'',webdavUrlDraft:'',webdavUserDraft:'',cloudConfigImportDraft:'',selectedMembers:[],skillsDraft:[],tplStepsDraft:[],localBrainKeysDraft:[],fetchedModels:[],orderDraft:[],hiddenDraft:[],shortNameDraft:'',entryUrlDraft:'',allowedHostsDraft:'',shortcutDraft:'',tagsDraft:'',peerUuids:[],inviteUrl:'',search:'',selectedAccountKeys:[],selfHostedDevices:[],username:'',password:'',name:'Preview.png',url:'',apiKeyDraft:'',commandDraft:'',argsDraft:'',workdirDraft:'',baseUrlDraft:'',avatarUrlDraft:'',modelDraft:'',contextDraft:'',contentDraft:'',targetGroupDraft:'',renameDraft:'',sourceLabelDraft:'',fileImportJsonDraft:'',webdavSyncPassDraft:'',providerId:'muse',draft:'',proxyDraft:'',nameDraft:'默认代理池',sourceTab:sub||'sub',selectedAccounts:[],accountNodeDraft:{},subNodes:[],proxiesDraft:'',subFilterDraft:'',subUrlDraft:'',timezoneDraft:'',testTargetProviderId:'generic',members:[],selected:[],query:'',notes:[],items:[],files:[],templates:[],agents:[],titleDraft:'',bodyDraft:'',filter:'',authTab:'login',selectedKeys:[],accountKeys:[],groupNameDraft:'',entries:[],group:{members:[],id:'1',name:'Demo'}};
+ """+part('const mobileBodyHtml =','\n    }\n  } else {\n    syncDesktopNoticeAutoDismiss')+"""
+ document.querySelector('.settings-tab-btn.active')?.scrollIntoView({inline:'center',block:'nearest'});
+}
+"""
+code=subprocess.run(['node_modules/.bin/esbuild','--bundle','--loader:.css=empty','--loader=ts','--resolve-extensions=.ts,.js,.json','--platform=browser','--define:import.meta.env.DEV=false','--log-level=error'],cwd='.',input=js.replace('from "./','from "./src/').replace("from './","from './src/").replace('import("./','import("./src/').replace('import "./','import "./src/'),text=True,capture_output=True)
+if code.returncode:raise Exception(code.stderr[:600])
+pages='contacts messages me general appearance automation broadcast notifications network proxy-pool proxy-pool:manual add rename dashboard group group-files group-knowledge:context group-knowledge:skills group-knowledge:roles group-knowledge:adapters brain chat-filter-config external-agents custom-provider prompt-templates notes-mobile note-editor note-picker muse-network account-groups command-palette sync sync:lan sync:webdav account confirmRelogin delete-group media-preview'.split()
+out=Path(os.getenv('OUT','/tmp/shots'));out.mkdir(exist_ok=True)
+with sync_playwright() as pw:
+ browser=pw.chromium.launch(executable_path=shutil.which('chromium'),args=['--disable-gpu'])
+ p=browser.new_page()
+ p.route("**/*",lambda r:r.fulfill(path="public/logos/muse.png") if r.request.url=="https://fixture.invalid/logos/muse.png" else r.abort())
+ p.on('pageerror',lambda e:print(str(e)[:90]))
+ p.set_content('<!doctype html><html lang="zh-CN" data-platform="ios"><head><base href="https://fixture.invalid/"></head><body><div id="app"></div></body></html>')
+ p.add_style_tag(content=Path('src/styles.css').read_text()+'*{transition:none!important;animation:none!important}')
+ failures=[]; count=0
+ p.add_script_tag(content=re.sub(r'import_meta[0-9]*[.]glob', '(() => ({}))',code.stdout))
+ for w,h in [(430,932),(320,568),(375,812),(393,852),(820,1180),(932,430)][:int(os.getenv('N',6))]:
+  p.set_viewport_size({'width':w,'height':h})
+  for lang,theme in [('zh-CN','light'),('en','dark')][:int(os.getenv('L',2))]:
+   for name in pages:
+    p.evaluate('a=>preview(...a)',[name,lang,theme])
+    count+=1
+    r=p.evaluate("""()=>{const a=document.querySelector('.inline-modal')||document.querySelector('.wx-mobile');
+     const arr=[];for(const el of a.querySelectorAll('select,input,textarea,button,.setting-row,.modal-card,.appearance-section,.modal-footer,.pool-source-tabs,.sync-inline-row,.modal-desc,.modal-title,.settings-tab-body,.pool-source-header,.notify-sound-controls')){
+      if(!el.offsetWidth||el.closest('.settings-tabs,.pool-tabs,.mobile-tabs'))continue;
+      const b=el.getBoundingClientRect(),u=el.parentElement.getBoundingClientRect();
+      if(b.right>innerWidth+1||b.left<-1||b.right>u.right+1||b.left<u.left-1||el.matches('button,.modal-title,.settings-tab-body,.modal-card,.pool-source-header,.notify-sound-controls')&&el.scrollWidth>el.clientWidth+2)arr.push([el.id||el.className,Math.round(b.left),Math.round(b.right),Math.round(u.right)]);
+     }
+     return [arr.slice(0,4),[...a.querySelectorAll('#modal-broadcast-channel,#pool-test-target-select,#pool-test-btn,#pool-sub-fetch-btn,#pool-sub-url-input')].map(el=>[el.id,el.offsetHeight])]}""")
+    expected={'broadcast':1,'proxy-pool':4,'proxy-pool:manual':2}
+    if r[0] or len(r[1])!=expected.get(name,0) or any(height!=36 for _,height in r[1]):
+     failures.append((w,lang,name,r))
+
+    if not os.getenv('FAST') and (w==430 or os.getenv('ALL')):p.screenshot(path=out/f'{w}-{lang}-{name.replace(":", "-")}.png')
+ browser.close()
+
+assert not failures,failures
+print('PASS',count,'rendered layouts across',len(pages),'views')

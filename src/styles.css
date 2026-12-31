@@ -21353,3 +21353,105 @@ html[data-theme="dark"] .pool-warn-hint {
 :root.ios-kb-open .wx-mobile .mobile-bottom-nav {display:none}
 :root.ios-kb-open .wx-mobile .mobile-im-scroll {padding-bottom:12px}
 :root.ios-kb-open .wx-mobile .group-composer {padding-bottom:8px}
+
+/* iOS 0.10.6. A label's horizontal flex basis must never become a row height. */
+:root[data-platform="ios"] .wx-mobile .setting-row:has(.setting-select) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:6px;
+  align-items:center;
+}
+:root[data-platform="ios"] .wx-mobile .setting-row .setting-select {
+  width:100%; min-width:0; max-width:100%;
+  min-height:36px; height:36px; margin:0; font-size:14px;
+}
+:root[data-platform="ios"] .wx-mobile .modal-card {
+  --row-control:36px;
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.modal-title,.modal-desc,.appearance-sub,.cmd-palette-item > :first-child,.modal-hint,.modal-error) {
+  min-width:0; overflow-wrap:anywhere; word-break:normal;
+}
+:where([data-platform="ios"]) .wx-mobile .cmd-palette-tag {flex:none; white-space:nowrap}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.modal-input,.mini-select,.notify-volume-slider) {
+  box-sizing:border-box; max-width:100%; min-width:0;
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card textarea.modal-input {
+  height:auto; min-height:76px; padding-block:8px; line-height:1.45;
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.sync-tab-btn,.knowledge-tab) {
+  white-space:normal; overflow-wrap:anywhere; line-height:1.3; min-height:36px;
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.notify-sound-controls,.pool-account-item) {
+  flex-wrap:wrap; max-width:100%; min-width:0;
+}
+:where([data-platform="ios"]) .wx-mobile .notify-sound-controls .notify-volume-slider {flex:1 1 80px}
+:where([data-platform="ios"]) .wx-mobile .pool-account-check-label {flex:1 1 180px}
+:where([data-platform="ios"]) .wx-mobile .pool-account-item .pool-account-node-select {flex:1 1 135px;max-width:100%}
+:where([data-platform="ios"]) .wx-mobile .pool-source-box {min-width:0;gap:10px}
+:where([data-platform="ios"]) .wx-mobile .pool-source-header {gap:8px}
+:where([data-platform="ios"]) .wx-mobile .pool-source-tabs {min-width:0;max-width:100%;box-sizing:border-box;min-height:36px}
+:where([data-platform="ios"]) .wx-mobile .pool-source-tab {min-height:30px;padding:4px 8px;flex:1 1 auto}
+:where([data-platform="ios"]) .wx-mobile .pool-source-tab span {white-space:nowrap}
+:where([data-platform="ios"]) .wx-mobile .pool-source-actions .mini-select {
+  flex:1 1 0; border:1px solid var(--yee-line); border-radius:7px;
+  background-color:var(--yee-surface); color:var(--yee-ink); padding-inline:7px;
+  font-size:12px; margin:0;
+}
+:where([data-platform="ios"]) .wx-mobile .pool-source-box .sync-inline-row .modal-input {flex:1 1 128px}
+:where([data-platform="ios"]) .wx-mobile .pool-source-box .sync-inline-row {gap:6px}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.sync-inline-row,.proxy-input-row,.pool-source-actions,.pool-account-item) > :is(input.modal-input,select) {
+  height:var(--row-control,36px); min-height:var(--row-control,36px);
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card .btn.mini-test-btn,
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.sync-inline-row,.proxy-input-row) > .btn,
+:where([data-platform="ios"]) .wx-mobile .modal-card #modal-broadcast-reset-btn {
+  position:relative; min-height:var(--row-control,36px); height:auto;
+  padding:6px 10px; line-height:1.25; border-radius:7px;
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card .btn.mini-test-btn::after,
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.sync-inline-row,.proxy-input-row) > .btn::after,
+:where([data-platform="ios"]) .wx-mobile .modal-card #modal-broadcast-reset-btn::after {
+  content:"";position:absolute;inset:-5px 0;
+}
+@media(max-width:400px) {
+  :where([data-platform="ios"]) .wx-mobile .pool-source-header > :is(.pool-source-tabs,.pool-source-actions) {width:100%}
+  :where([data-platform="ios"]) .wx-mobile .pool-source-tab {white-space:normal;line-height:1.25}
+  :where([data-platform="ios"]) .wx-mobile .modal-card .knowledge-tabs {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+:where([data-platform="ios"]) .wx-mobile .pool-source-actions {flex:1 1 155px; min-width:0; max-width:100%; flex-wrap:nowrap}
+:where([data-platform="ios"]) .wx-mobile .pool-source-tabs {flex:1 1 auto}
+:where([data-platform="ios"]) .wx-mobile .pool-source-tab {white-space:normal}
+:where([data-platform="ios"]) .wx-mobile :is(.pool-tab-btn,.pool-source-tab).active,
+:where([data-platform="ios"]) .wx-mobile .group-member-option.selected .group-check-box {
+  background:var(--yee-action);color:var(--yee-on-action)
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.modal-input,.mini-select,.settings-tabs,.sync-tabs,.knowledge-tabs) {
+  color:var(--yee-ink);background-color:var(--yee-background);border-color:var(--yee-line)
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card :is(.modal-input,.mini-select):focus {border-color:var(--yee-focus)}
+:root[data-platform="ios"] .wx-mobile .modal-card .btn:not(.primary):not(.danger):not(.danger-outline) {
+  background-color:var(--yee-surface);color:var(--yee-ink);border-color:var(--yee-line)
+}
+:where([data-platform="ios"]) .wx-mobile .modal-card .btn.danger {color:white;background:#B42328;border-color:#B42328}
+:where([data-platform="ios"]) .wx-mobile .modal-card .preset-chip {max-width:100%;overflow-wrap:anywhere;white-space:normal}
+:where([data-platform="ios"]) .wx-mobile .preset-chip > span:not(.wx-brand-tag) {min-width:0;overflow-wrap:anywhere;white-space:normal}
+:where([data-platform="ios"]) .wx-mobile .brain-modal-card .settings-tab-body {margin:0;padding-inline:0;width:100%;min-width:0}
+:root[data-platform="ios"] .wx-mobile .modal-card :is(.pool-net-options,.pool-account-list,.pool-source-box) {
+  background:var(--yee-background);border-color:var(--yee-line)
+}
+:root[data-platform="ios"] .wx-mobile .pool-source-actions .mini-select,
+:root[data-platform="ios"] .wx-mobile .pool-source-box .modal-input {
+  background-color:var(--yee-surface)
+}
+:root[data-platform="ios"] .wx-mobile .settings-tab-btn.active {background:var(--yee-surface);color:var(--yee-ink);box-shadow:none}
+@media(max-width:739px) and (min-height:500px) {
+  :root[data-platform="ios"]:not(.ios-kb-open) .wx-mobile .settings-tabs {
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;overflow:visible
+  }
+  :root[data-platform="ios"]:not(.ios-kb-open) .wx-mobile .settings-tab-btn {
+    min-width:0;min-height:36px;padding:5px 2px;white-space:normal;line-height:1.25;overflow-wrap:anywhere
+  }
+  :where([data-platform="ios"]) .wx-mobile .settings-tab-body .appearance-row-head:has(#modal-broadcast-reset-btn) > :first-child {
+    flex:1 1 145px
+  }
+}

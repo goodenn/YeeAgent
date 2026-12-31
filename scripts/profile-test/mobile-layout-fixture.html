@@ -7,14 +7,32 @@
 <div class="appearance-section"><div class="appearance-row-head"><div><div class="appearance-title">消息列表排序</div><div class="appearance-sub">有新消息自动跳到最上方；置顶会话始终优先</div></div>
 <div class="appearance-seg"><button class="appearance-seg-btn">固定顺序</button><button class="appearance-seg-btn active">新消息置前</button></div></div></div>
 <label class="setting-row"><span class="setting-label">已是默认语言时互译为（含输入框）</span><select class="modal-input setting-select"><option>English (en)</option><option>AI 助手协议翻译（支持全部 Agent 账号）</option></select></label>
+<label class="setting-row broadcast-channel-row"><span class="setting-label">发送渠道</span>
+<select id="modal-broadcast-channel" class="modal-input setting-select"><option>Muse（1 个已登录）</option></select></label>
 </div></div>
+<div class="modal-card proxy-pool-modal">
+ <div class="pool-source-box">
+  <div class="pool-source-header"><div class="pool-source-tabs"><button class="pool-source-tab active">订阅节点 (0)</button><button class="pool-source-tab">手动节点 (0)</button></div>
+   <div class="pool-source-actions"><select class="mini-select"><option>通用(204)</option></select><button class="btn mini-test-btn">测速</button></div>
+  </div>
+  <div class="sync-inline-row"><input class="modal-input" placeholder="粘贴订阅链接"><button class="btn mini-test-btn">拉取解析</button></div>
+ </div>
+</div>
 <div class="modal-card dashboard-modal-card">
 <div class="dash-table-wrap"><table class="dash-table"><thead><tr><th>平台 / 账号</th><th>登录态</th><th>额度 / 重置</th><th>Cookie 有效期</th><th>操作</th></tr></thead><tbody>
 <tr><td class="dash-account"><div class="dash-acc-cell"><span class="wx-brand-tag">Muse</span><span class="dash-account-alias">已登录账号</span></div></td><td class="dash-status" data-label="登录态"><span class="dash-status-pill ok">正常</span></td><td class="dash-quota" data-label="额度 / 重置"><div>—</div></td><td class="dash-cookie" data-label="Cookie 有效期"><span class="dash-cookie-pill">有效/未知</span></td><td class="dash-actions"><div class="dash-ops-cell"><button class="mini-btn">切换</button><button class="mini-btn danger">移除</button></div></td></tr>
 <tr><td class="dash-account"><div class="dash-acc-cell"><span class="wx-brand-tag">Hark</span><span class="dash-account-alias">really-long-test-account-email-address@fixture.invalid</span></div></td><td class="dash-status" data-label="登录态"><span class="dash-status-pill ok">正常</span></td><td class="dash-quota" data-label="额度 / 重置"><div>—</div></td><td class="dash-cookie" data-label="Cookie 有效期"><span class="dash-cookie-pill">有效/未知</span></td><td class="dash-actions"><div class="dash-ops-cell"><button class="mini-btn">切换</button><button class="mini-btn danger">移除</button></div></td></tr>
 </tbody></table></div></div>
 </main><pre id="result"></pre><script>
-const errors=[];const checks=[...document.querySelectorAll('.appearance-seg-btn,.dash-ops-cell .mini-btn')];
+const errors=[];
+const sel=document.querySelector('#modal-broadcast-channel');
+const channel=sel.getBoundingClientRect(),row=sel.parentElement.getBoundingClientRect();
+if(channel.right>row.right || channel.left<row.left || channel.top<sel.previousElementSibling.getBoundingClientRect().bottom)errors.push('channel outside row');
+for(const pair of document.querySelectorAll('.pool-source-actions,.sync-inline-row')){
+ const a=pair.firstElementChild.getBoundingClientRect(), b=pair.lastElementChild.getBoundingClientRect();
+ if(a.height!==36||b.height!==36||Math.abs(a.top-b.top)>1||b.right>innerWidth)errors.push('proxy controls '+[a.height,b.height,a.top,b.top]);
+}
+const checks=[...document.querySelectorAll('.appearance-seg-btn,.dash-ops-cell .mini-btn')];
 for(const el of checks){const r=document.createRange();r.selectNodeContents(el);if(new Set([...r.getClientRects()].map(x=>Math.round(x.top))).size!==1||el.scrollWidth>el.clientWidth+1) errors.push('button wrap '+el.textContent);}
 if(innerWidth<=640){
  const alias=document.querySelector('.dash-account-alias');const range=document.createRange();range.selectNodeContents(alias);
