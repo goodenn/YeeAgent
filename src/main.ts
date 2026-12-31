@@ -2291,6 +2291,8 @@ let cueTokenDraft = "";
 let cueStageError = "";
 let cueShowTokenPaste = false;
 let cueDirectSending = false;
+// File preparation may finish after a view rebind or a second tap.
+const pendingDirectSubmissions = new Set<string>();
 let dotCallbackDraft = "";
 let dotShowManualPaste = false;
 let geminiCookieDraft = "";
@@ -17158,7 +17160,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const directOverlay =
       acc.authState === "authenticated" ? fullscreenOverlay : "";
     return `
-      <div class="${modalOverlayClass()} ${directOverlay}" role="dialog" aria-modal="true">
+      <div class="${modalOverlayClass()} ${directOverlay}${state.platform === "ios" && (modalPid === "muse" || modalPid === "dot") ? " yee-direct-ios" : ""}" role="dialog" aria-modal="true">
         ${renderNativeDirectStageCard(state, accProvider, acc, true)}
       </div>
     `;
@@ -19642,12 +19644,28 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           </div>
         </div>
         <div class="group-header-actions cue-direct-actions wx-mob-hdr-ops">
+          ${compactChat && state.platform === "ios" ? `
+          ${hasTopics ? `<div class="direct-topics-wrap"><button id="direct-topics-toggle-btn" class="wx-hdr-btn ${directTopicsOpen ? "active" : ""}" type="button" title="${tHtml("历史话题")}">${tHtml("话题({0})", archivedTopics.length)}</button>${topicsPopoverHtml}</div>` : ""}
+          ${compactMuse ? `<button id="direct-switch-webview-btn" class="wx-hdr-btn" type="button" aria-label="${tHtml("打开 Muse 完整网页")}" ${cueStageBusy ? "disabled" : ""}>${tHtml("网页")}</button>` : ""}
+          <details class="yee-chat-menu">
+            <summary class="wx-hdr-btn" aria-label="${tHtml("更多操作")}">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+            </summary>
+            <div class="yee-chat-tools">
+              <button id="direct-search-toggle-btn" type="button">${ICON_SEARCH}${tHtml("搜索当前对话")}</button>
+              <button id="cue-direct-new-topic-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${ICON_EDIT}${tHtml("新对话")}</button>
+              <button id="cue-refresh-status-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${ICON_REFRESH}${tHtml("刷新额度与连接状态")}</button>
+              ${compactDot ? `<button id="dot-logout-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("退出当前账号")}</button>` : ""}
+            </div>
+          </details>
+          ` : `
           <button id="direct-search-toggle-btn" class="wx-hdr-btn icon-only ${directSearchOpen ? "active" : ""}" type="button" title="${tHtml("搜索当前对话")}">${ICON_SEARCH}</button>
           ${hasTopics ? `<div class="direct-topics-wrap"><button id="direct-topics-toggle-btn" class="wx-hdr-btn ${directTopicsOpen ? "active" : ""}" type="button" title="${tHtml("历史话题")}">${tHtml("话题({0})", archivedTopics.length)}</button>${topicsPopoverHtml}</div>` : ""}
           ${isPluginAgentStage ? "" : `<button id="cue-direct-new-topic-btn" aria-label="${tHtml("新对话")}" class="wx-hdr-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${compactChat ? ICON_EDIT : tHtml("新对话")}</button>`}
           ${cfg.extraHeaderActionsHtml}
-          ${compactMuse ? `<button id="direct-switch-webview-btn" class="wx-hdr-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("网页")}</button>` : ""}
+          ${compactMuse ? `<button id="direct-switch-webview-btn" class="wx-hdr-btn" type="button" aria-label="${tHtml("打开 Muse 完整网页")}" ${cueStageBusy ? "disabled" : ""}>${tHtml("网页")}</button>` : ""}
           ${cfg.logoutBtnHtml ?? ""}
+          `}
           ${cfg.isModal && !isMobile ? `<button id="modal-cancel-btn" class="ghost-icon-btn" type="button" aria-label="${tHtml("关闭")}">✕</button>` : ""}
         </div>
       </div>
@@ -19674,7 +19692,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
         <input id="direct-file-input" type="file" multiple hidden />
         <div id="direct-slash-menu" class="group-mention-menu slash-menu" hidden></div>
         <div class="group-input-row">
-          <button id="direct-attach-btn" class="btn direct-attach-btn" type="button" title="${escapeHtml(attachTitle)}" ${cueDirectSending ? "disabled" : ""}>+</button>
+          <button id="direct-attach-btn" class="btn direct-attach-btn" type="button" aria-label="${escapeHtml(attachTitle)}" title="${escapeHtml(attachTitle)}" ${cueDirectSending ? "disabled" : ""}>+</button>
           <button id="direct-template-btn" aria-label="${tHtml("Prompt 快捷指令模板")}" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>
           <button id="direct-note-btn" aria-label="${tHtml("从笔记本引用内容")}" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
           ${!isMobile ? `<button class="btn direct-attach-btn" data-insert-workflow-prompt="direct" type="button" title="${tHtml("让当前 AI 生成可导入创意工作台的工作流")}">✨</button>` : ""}
@@ -19690,7 +19708,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           ${
             hasBusyMsg
               ? `<button id="cue-direct-stop-btn" class="btn danger-outline group-send-btn" type="button" data-stop-msg-id="${escapeHtml(allMessages.slice().reverse().find((m) => m.status === "sending" || m.status === "streaming" || m.status === "queued")?.id ?? "")}">${tHtml("停止")}</button>`
-              : `<button id="cue-direct-send-btn" class="btn primary group-send-btn" type="button" ${cueDirectSending ? "disabled" : ""}>${cueDirectSending ? t("发送中…") : t("发送")}</button>`
+              : `<button id="cue-direct-send-btn" class="btn primary group-send-btn" type="button" aria-label="${tHtml("发送")}" ${cueDirectSending ? "disabled" : ""}>${cueDirectSending ? t("发送中…") : compactChat && state.platform === "ios" ? '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg>' : t("发送")}</button>`
           }
         </div>
       </div>
@@ -31309,91 +31327,113 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const prevDraft = cueDirectDrafts[activeDraftKey] ?? cueDirectInput?.value ?? "";
       const prevFiles = [...files];
       const text = [baseText, attachBlock].filter(Boolean).join("\n\n");
-      const uploadAttachments = await buildUploadAttachmentsWithPdfText(binFiles);
-      const directScrollKey = `direct:${activeDirectPid}:${activeCueUuid}`;
-      const optNow = Date.now();
-      const optUserId = `__optimistic_user_${optNow}`;
-      const optAsstId = `__optimistic_asst_${optNow}`;
-      cueDirectDrafts[activeDraftKey] = "";
-      directAttachedFiles[activeDraftKey] = [];
-      if (cueDirectInput) {
-        cueDirectInput.value = "";
-        autoResizeComposerTextarea(cueDirectInput);
-      }
-      if (snapshot) {
-        const senderKey: AccountKey = { providerId: activeDirectPid, uuid: activeCueUuid };
-        const senderAcc = snapshot.accounts.find(
-          (a) => a.providerId === activeDirectPid && a.uuid === activeCueUuid
-        );
-        const optUserMsg: GroupChatMessage = {
-          id: optUserId,
-          role: "user",
-          sender: null,
-          senderName: "我",
-          content: text,
-          createdAtMs: optNow,
-          status: "done",
-          targets: [senderKey],
-          error: null,
-        };
-        const optAsstMsg: GroupChatMessage = {
-          id: optAsstId,
-          role: "assistant",
-          sender: senderKey,
-          senderName: senderAcc?.alias || "",
-          content: "",
-          createdAtMs: optNow + 1,
-          status: "sending",
-          targets: [],
-          error: null,
-          stageLabel: t("思考中…"),
-        };
-        const curChats = snapshot.cueDirectChats ?? [];
-        const existingChat = curChats.find(
-          (c) => (c.providerId || "cue") === activeDirectPid && c.accountUuid === activeCueUuid
-        );
-        if (existingChat) {
-          existingChat.messages = [...existingChat.messages, optUserMsg, optAsstMsg];
-        } else {
-          snapshot.cueDirectChats = [
-            ...curChats,
-            {
-              providerId: activeDirectPid === "cue" ? null : activeDirectPid,
-              accountUuid: activeCueUuid,
-              messages: [optUserMsg, optAsstMsg],
-            },
-          ];
-        }
-      }
-      cueDirectSending = true;
-      cueStageError = "";
-      forceChatScrollBottomKeys.add(directScrollKey);
-      rerenderPreservingScroll();
+      if (pendingDirectSubmissions.has(activeDraftKey)) return;
+      pendingDirectSubmissions.add(activeDraftKey);
       try {
-        snapshot = await invoke<ManagerSnapshot>("send_direct_message", {
-          providerId: activeDirectPid,
-          uuid: activeCueUuid,
-          content: text,
-          attachments: uploadAttachments.length > 0 ? uploadAttachments : undefined,
-        });
-        forceChatScrollBottomKeys.add(directScrollKey);
-      } catch (err) {
-        if (snapshot?.cueDirectChats) {
-          const existingChat = snapshot.cueDirectChats.find(
+        await submitPrepared();
+      } catch (error) {
+        cueStageError = String(error);
+        rerenderPreservingScroll();
+      } finally {
+        pendingDirectSubmissions.delete(activeDraftKey);
+      }
+
+      async function submitPrepared() {
+        const startedAtNav = navSwitchGen;
+        const uploadAttachments = await buildUploadAttachmentsWithPdfText(binFiles);
+        const currentFiles = directAttachedFiles[activeDraftKey] ?? [];
+        if (startedAtNav !== navSwitchGen || cueDirectSending ||
+            document.querySelector("#cue-direct-stop-btn") ||
+            (cueDirectDrafts[activeDraftKey] ?? cueDirectInput?.value ?? "") !== prevDraft ||
+            currentFiles.length !== prevFiles.length || prevFiles.some((f, i) => currentFiles[i] !== f)) return;
+        if (state.platform === "ios" && (modal.kind !== "cue-auth" ||
+            modal.uuid !== activeCueUuid || (modal.providerId ?? "cue") !== activeDirectPid)) return;
+        const directScrollKey = `direct:${activeDirectPid}:${activeCueUuid}`;
+        const optNow = Date.now();
+        const optUserId = `__optimistic_user_${optNow}`;
+        const optAsstId = `__optimistic_asst_${optNow}`;
+        cueDirectDrafts[activeDraftKey] = "";
+        directAttachedFiles[activeDraftKey] = [];
+        if (cueDirectInput) {
+          cueDirectInput.value = "";
+          autoResizeComposerTextarea(cueDirectInput);
+        }
+        if (snapshot) {
+          const senderKey: AccountKey = { providerId: activeDirectPid, uuid: activeCueUuid };
+          const senderAcc = snapshot.accounts.find(
+            (a) => a.providerId === activeDirectPid && a.uuid === activeCueUuid
+          );
+          const optUserMsg: GroupChatMessage = {
+            id: optUserId,
+            role: "user",
+            sender: null,
+            senderName: "我",
+            content: text,
+            createdAtMs: optNow,
+            status: "done",
+            targets: [senderKey],
+            error: null,
+          };
+          const optAsstMsg: GroupChatMessage = {
+            id: optAsstId,
+            role: "assistant",
+            sender: senderKey,
+            senderName: senderAcc?.alias || "",
+            content: "",
+            createdAtMs: optNow + 1,
+            status: "sending",
+            targets: [],
+            error: null,
+            stageLabel: t("思考中…"),
+          };
+          const curChats = snapshot.cueDirectChats ?? [];
+          const existingChat = curChats.find(
             (c) => (c.providerId || "cue") === activeDirectPid && c.accountUuid === activeCueUuid
           );
           if (existingChat) {
-            existingChat.messages = existingChat.messages.filter(
-              (m) => m.id !== optUserId && m.id !== optAsstId
-            );
+            existingChat.messages = [...existingChat.messages, optUserMsg, optAsstMsg];
+          } else {
+            snapshot.cueDirectChats = [
+              ...curChats,
+              {
+                providerId: activeDirectPid === "cue" ? null : activeDirectPid,
+                accountUuid: activeCueUuid,
+                messages: [optUserMsg, optAsstMsg],
+              },
+            ];
           }
         }
-        cueDirectDrafts[activeDraftKey] = prevDraft;
-        directAttachedFiles[activeDraftKey] = prevFiles;
-        cueStageError = String(err);
-      } finally {
-        cueDirectSending = false;
+        cueDirectSending = true;
+        cueStageError = "";
+        forceChatScrollBottomKeys.add(directScrollKey);
         rerenderPreservingScroll();
+        try {
+          const sent = await invoke<ManagerSnapshot>("send_direct_message", {
+            providerId: activeDirectPid,
+            uuid: activeCueUuid,
+            content: text,
+            attachments: uploadAttachments.length > 0 ? uploadAttachments : undefined,
+          });
+          if (startedAtNav === navSwitchGen) acceptSnapshot(sent);
+          forceChatScrollBottomKeys.add(directScrollKey);
+        } catch (err) {
+          if (snapshot?.cueDirectChats) {
+            const existingChat = snapshot.cueDirectChats.find(
+              (c) => (c.providerId || "cue") === activeDirectPid && c.accountUuid === activeCueUuid
+            );
+            if (existingChat) {
+              existingChat.messages = existingChat.messages.filter(
+                (m) => m.id !== optUserId && m.id !== optAsstId
+              );
+            }
+          }
+          if (!cueDirectDrafts[activeDraftKey]) cueDirectDrafts[activeDraftKey] = prevDraft;
+          if (!directAttachedFiles[activeDraftKey]?.length) directAttachedFiles[activeDraftKey] = prevFiles;
+          if (startedAtNav === navSwitchGen) cueStageError = String(err);
+        } finally {
+          cueDirectSending = false;
+          rerenderPreservingScroll();
+        }
       }
     };
 
@@ -37337,6 +37377,45 @@ async function bootstrap(): Promise<void> {
       }, SNAPSHOT_RENDER_MIN_INTERVAL_MS - elapsed);
     }
   };
+  // WKWebView may miss incremental patches while suspended. Only reconcile
+  // the visible conversation. This is local IPC, not a resend or an account scan.
+  let resumeTimer = 0;
+  let resumeGeneration = 0;
+  document.addEventListener("click", event => {
+    const menu = document.querySelector<HTMLDetailsElement>(".yee-chat-menu[open]");
+    if (menu && event.target instanceof Element && !event.target.closest(".yee-chat-menu summary")) menu.open = false;
+  }, true);
+  const reconcileVisibleChat = () => {
+    window.clearTimeout(resumeTimer);
+    const generation = ++resumeGeneration;
+    if (document.hidden || snapshot?.platform !== "ios" || modal.kind !== "cue-auth") return;
+    const { providerId, uuid } = modal;
+    if (providerId !== "muse" && providerId !== "dot") return;
+    const nav = navSwitchGen;
+    const current = () => generation === resumeGeneration && nav === navSwitchGen &&
+      !document.hidden && modal.kind === "cue-auth" && modal.providerId === providerId && modal.uuid === uuid;
+    resumeTimer = window.setTimeout(async () => {
+      if (!current() || pendingDirectSubmissions.has(providerId + ":" + uuid)) return;
+      const seq = snapshotEventSeq;
+      try {
+        const fresh = await invoke<ManagerSnapshot>("get_manager_state");
+        if (!current() || seq !== snapshotEventSeq || !isSnapshotNewerOrEqual(fresh) ||
+            pendingDirectSubmissions.has(providerId + ":" + uuid)) return;
+        const chat = (s: ManagerSnapshot | null) => s?.cueDirectChats?.find(
+          c => c.providerId === providerId && c.accountUuid === uuid);
+        const latest = chat(fresh);
+        if (!latest || !snapshot || JSON.stringify(chat(snapshot)?.messages) === JSON.stringify(latest.messages)) return;
+        saveScrollPosition();
+        acceptSnapshot(fresh);
+        if (imeComposing) pendingRenderAfterComposition = true;
+        else scheduleCoalescedSnapshotRender();
+      } catch { /* Keep the conversation and draft visible during resume. */ }
+    }, 180);
+  };
+  document.addEventListener("visibilitychange", reconcileVisibleChat);
+  window.addEventListener("pageshow", reconcileVisibleChat);
+  window.addEventListener("online", reconcileVisibleChat);
+
   const streamRenderStates = new Map<string, { timer: number | null; lastPaintMs: number }>();
   const rafDirtyStreams = new Map<string, { key: string; id: string }>();
   let streamBatchRaf: number | null = null;

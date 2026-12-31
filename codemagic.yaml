@@ -1,5 +1,5 @@
 # Codemagic CI: build the unsigned iOS IPA for YeeAgent (Tauri 2, community edition).
-# Mirrors .github/workflows/yeeagent-ios.yml on the yeeagent-ios-0111 branch:
+# Mirrors .github/workflows/yeeagent-ios.yml from the 0.10.11 baseline:
 # Node 22 + Go 1.25 + Rust stable (aarch64-apple-ios) + xcodegen, then the
 # repo's own scripts/build-ios-ipa.sh. Minimum iOS version is 17.0
 # (src-tauri/tauri.conf.json). No code signing; the IPA is unsigned.
@@ -18,14 +18,7 @@ workflows:
         - ~/.npm
         - ~/.cargo/registry
         - ~/.cargo/git
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: yeeagent-ios-0111
-          include: true
-          source: true
-      cancel_previous_builds: true
+    # Manual builds only on this trial branch.
     scripts:
       - name: Install Go
         script: |

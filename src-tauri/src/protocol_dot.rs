@@ -168,24 +168,22 @@ pub fn select_dot_profile(
       st != "deleting" && st != "disabled"
     })
     .collect();
-  let pool: Vec<&DotProfile> = if usable.is_empty() {
-    profiles.iter().collect()
-  } else {
-    usable
-  };
-  if pool.is_empty() {
-    return None;
+  let pool = usable;
+  // A saved binding is authoritative, even when the first page is incomplete.
+  if let Some(url) = bound_thread_url {
+    let target = extract_thread_id_from_url(url);
+    let room = extract_dot_room_id_from_thread_url(Some(url));
+    if target.is_none() && room.is_none() { return None; }
+    let mut matches = pool.iter().copied().filter(|p| {
+      target.as_deref().is_none_or(|id| {
+        p.id == id || p.messaging_room_id.as_deref() == Some(id)
+          || p.active_root_thread_id.as_deref() == Some(id)
+      }) && room.as_deref().is_none_or(|id| p.messaging_room_id.as_deref() == Some(id))
+    });
+    let first = matches.next()?;
+    return matches.next().is_none().then(|| first.clone());
   }
-
-  if let Some(bound_id) = bound_thread_url.and_then(extract_thread_id_from_url) {
-    if let Some(matched) = pool.iter().find(|p| {
-      p.id == bound_id
-        || p.messaging_room_id.as_deref() == Some(bound_id.as_str())
-        || p.active_root_thread_id.as_deref() == Some(bound_id.as_str())
-    }) {
-      return Some((*matched).clone());
-    }
-  }
+  if pool.is_empty() { return None; }
 
   if let Some(primary) = pool.iter().find(|p| p.is_primary) {
     return Some((*primary).clone());
@@ -272,7 +270,10 @@ async fn backend_api_json(
         crate::protocol_client::evict_protocol_http_client(proxy_url);
       }
       // A lost response is not proof that a write failed. Reconcile via the original request id.
-      if is_transport && !permanent && (method == reqwest::Method::GET || first_err.is_connect()) {
+      let room_message = path.starts_with("/messaging/rooms/") && path.ends_with("/messages")
+        && body.as_ref().and_then(|v| v.get("idempotency_token")).and_then(Value::as_str)
+          .is_some_and(|token| !token.is_empty());
+      if is_transport && !permanent && (method == reqwest::Method::GET || (room_message && first_err.is_connect())) {
         if let Ok(fresh_cli) =
           crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 30)
         {
@@ -401,7 +402,12 @@ async fn fetch_dot_profiles(
     tokio::time::sleep(delay).await;
     crate::protocol_client::evict_protocol_http_client(proxy_url);
     // Keep the working connection for subsequent room requests, never bypass the selected proxy.
-    *client = match crate::protocol_client::build_fresh_protocol_http_client(proxy_url,240) {
+    let fresh = if attempt == 1 {
+      crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 240)
+    } else {
+      crate::protocol_client::build_fresh_protocol_http_client(proxy_url, 240)
+    };
+    *client = match fresh {
       Ok(c) => c,
       Err(_) => return failure_msg(),
     };
@@ -490,6 +496,9 @@ async fn ensure_dot_messaging_room(
     ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
   };
   if let Some(updated) = parse_single_dot_profile(&val) {
+    if val.get("profile").is_some() && updated.id != profile.id {
+      return ProtocolOutcome::FallbackWebView("助手身份不一致".into());
+    }
     if let Some(rid) = updated.messaging_room_id {
       profile.messaging_room_id = Some(rid.clone());
       if updated.active_root_thread_id.is_some() {
@@ -740,6 +749,42 @@ fn infer_media_kind_from_meta(mime: Option<&str>, name_or_url: &str, hint_kind: 
   "file"
 }
 
+// Identity is local to one extraction. Never use a stripped URL for downloads.
+fn dot_media_identity(raw: &str) -> String {
+  if !raw.contains('?') { return raw.to_owned(); }
+  let Ok(mut url) = Url::parse(raw) else { return raw.to_owned() };
+  if !matches!(url.scheme(), "http" | "https") { return raw.to_owned(); }
+  let pairs: Vec<_> = url.query_pairs().into_owned().collect();
+  if !pairs.iter().any(|(k,_)| matches!(k.to_ascii_lowercase().as_str(),
+    "sig" | "signature" | "x-amz-signature" | "x-goog-signature" | "x-oss-signature"
+  )) { return raw.to_owned(); }
+  url.set_query(None);
+  for (key, value) in pairs {
+    let lower = key.to_ascii_lowercase();
+    if matches!(lower.as_str(), "sig" | "signature" | "expires" | "exp" | "policy" |
+      "key-pair-id" | "se" | "st" | "sv" | "sp" | "sr" | "awsaccesskeyid") ||
+      ["x-amz-", "x-goog-", "x-oss-"].iter().any(|prefix| lower.starts_with(*prefix)) {
+      continue;
+    }
+    url.query_pairs_mut().append_pair(&key, &value);
+  }
+  url.to_string()
+}
+
+#[test]
+fn dot_rotating_urls_keep_real_query_keys_and_last_download_link() {
+  let mut out = Vec::new();
+  let mut seen = HashSet::new();
+  for link in ["https://a.test/f.png?id=1&sig=a&expires=1",
+               "https://a.test/f.png?id=1&sig=b&expires=2",
+               "https://a.test/f.png?id=2&sig=b&expires=2"] {
+    push_dot_media_candidate(&mut out, &mut seen, link, Some("image/png".into()), None, None, true);
+  }
+  assert_eq!(out.len(), 2);
+  assert!(out[0].url.ends_with("sig=b&expires=2"));
+  assert_ne!(dot_media_identity("https://a.test/f?token=a"), dot_media_identity("https://a.test/f?token=b"));
+}
+
 fn push_dot_media_candidate(
   out: &mut Vec<GroupMediaAttachment>,
   seen: &mut HashSet<String>,
@@ -798,7 +843,11 @@ fn push_dot_media_candidate(
   if kind != "image" && kind != "video" && !keep_file {
     return;
   }
-  if !seen.insert(normalized.clone()) {
+  let identity = dot_media_identity(&normalized);
+  if !seen.insert(identity.clone()) {
+    if let Some(previous) = out.iter_mut().find(|item| dot_media_identity(&item.url) == identity) {
+      previous.url = normalized;
+    }
     return;
   }
   out.push(GroupMediaAttachment {
@@ -2086,7 +2135,9 @@ async fn send_and_receive_via_messaging_room(
       ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
     }
   };
-  let room_info = match fetch_room_info(client, proxy_url, session, room_id).await {
+  let info = tokio::time::timeout(Duration::from_secs(10),
+    fetch_room_info(client, proxy_url, session, room_id)).await;
+  let room_info = match info.unwrap_or_else(|_| ProtocolOutcome::FallbackWebView("读取房间预览超时".into())) {
     ProtocolOutcome::Ok(info) => info,
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(_) => RoomInfoSnapshot::default(),
@@ -2110,7 +2161,7 @@ async fn send_and_receive_via_messaging_room(
   let mut sent_msg_id: Option<String> = None;
   let mut total_limit = Duration::from_secs(if await_media { 420 } else { 180 });
   let mut send_fallback_err: Option<String> = None;
-  match backend_api_json(
+  let submission = tokio::time::timeout(Duration::from_secs(30), backend_api_json(
     client,
     proxy_url,
     session,
@@ -2121,9 +2172,10 @@ async fn send_and_receive_via_messaging_room(
       &req_id,
       &uploaded_file_ids,
     )),
-  )
-  .await
-  {
+  )).await.unwrap_or_else(|_| ProtocolOutcome::FallbackWebView(
+    "请求 Dot 接口失败: 提交超时，发送结果未知，请先核对原会话。".into()
+  ));
+  match submission {
     ProtocolOutcome::Ok(v) => {
       sent_msg_id = non_empty_str(v.get("id"))
         .or_else(|| non_empty_str(v.pointer("/message/id")))
@@ -2156,9 +2208,10 @@ async fn send_and_receive_via_messaging_room(
   let mut dispatch_deadline = None;
   let mut media_deadline: Option<Instant> = None;
 
+  let mut foreground = crate::protocol_client::foreground_generation();
   let mut read_client: Option<reqwest::Client> = None;
   let mut failures = 0u32;
-  let build_result = |confirmed: &Option<String>, text: String, media: Vec<GroupMediaAttachment>, remote_ids: Vec<String>, complete| {
+  let build_result = |receipt: &DotFollowupMeta, confirmed: &Option<String>, text: String, media: Vec<GroupMediaAttachment>, remote_ids: Vec<String>, complete| {
     let mut meta = receipt.clone();
     meta.sent_msg_id = confirmed.clone();
     meta.initial_remote_ids = remote_ids;
@@ -2174,6 +2227,12 @@ async fn send_and_receive_via_messaging_room(
   };
 
   loop {
+    let resumed = crate::protocol_client::take_foreground_change(&mut foreground);
+    if resumed {
+      // Replace a potentially dead pooled socket, never repeat the submission.
+      read_client = crate::protocol_client::build_fresh_protocol_http_client(proxy_url, 15).ok();
+      failures = 0;
+    }
     let mut deadline = started + total_limit;
     if let Some(dd) = dispatch_deadline {
       deadline = deadline.min(dd);
@@ -2184,7 +2243,9 @@ async fn send_and_receive_via_messaging_room(
     if Instant::now() >= deadline {
       break;
     }
-    let sleep_ms = if failures > 0 { (900u64 << failures.min(3)).min(5000) } else if await_media && !last_pushed.is_empty() && last_media.is_empty() {
+    let sleep_ms = if resumed { 0 } else if failures > 0 { (600u64 << failures.min(3)).min(5000) }
+    else if poll_iter == 0 && sent_msg_id.is_some() { 350 }
+    else if await_media && !last_pushed.is_empty() && last_media.is_empty() {
       1500
     } else {
       900
@@ -2231,13 +2292,18 @@ async fn send_and_receive_via_messaging_room(
           && is_dot_room_user(item, &receipt.dot_member_user_ids)
       }).and_then(|item| non_empty_str(item.get("id")));
       if sent_msg_id.is_none() { continue; }
+      receipt.sent_msg_id = sent_msg_id.clone();
+      if let Some(checkpoint) = group_checkpoint {
+        let _ = checkpoint(Some(receipt.clone())).await;
+      }
       if send_fallback_err.is_some() { total_limit = Duration::from_secs(if await_media {420} else {180}); }
     }
 
     let mut after_query = query_path.contains("?after=");
     poll_iter = poll_iter.wrapping_add(1);
     let force_full_poll = await_media && last_media.is_empty() && poll_iter % 10 == 0;
-    if after_query && (items.is_empty() || force_full_poll) {
+    // Empty after-pages are normal during generation. Avoid a second GET every tick.
+    if after_query && ((items.is_empty() && (poll_iter == 1 || poll_iter % 4 == 0)) || force_full_poll) {
       if let Ok(ProtocolOutcome::Ok(v)) = tokio::time::timeout_at(
         tokio::time::Instant::from_std(deadline.min(Instant::now() + Duration::from_secs(12))), backend_api_json(
         read_client.as_ref().unwrap_or(client),
@@ -2329,14 +2395,14 @@ async fn send_and_receive_via_messaging_room(
       };
       if settled_polls >= required_polls {
         let resolved_media = resolve_dot_media_items(client, proxy_url, session, last_media).await;
-        return ProtocolOutcome::Ok(build_result(&sent_msg_id, last_pushed, resolved_media, last_remote_ids, true));
+        return ProtocolOutcome::Ok(build_result(&receipt, &sent_msg_id, last_pushed, resolved_media, last_remote_ids, true));
       }
     } else {
       settled_polls = 0;
     }
   }
 
-  if await_media && last_media.is_empty() {
+  if await_media && last_media.is_empty() && sent_msg_id.is_some() {
     if let Ok(ProtocolOutcome::Ok(v)) = tokio::time::timeout(
       Duration::from_secs(8),
       backend_api_json(
@@ -2384,7 +2450,7 @@ async fn send_and_receive_via_messaging_room(
     let complete = failures == 0 && (!await_dispatch || crate::group_orchestrator::has_complete_dispatch(&last_pushed))
       && (!await_media || !last_media.is_empty());
     let resolved_media = resolve_dot_media_items(client, proxy_url, session, last_media).await;
-    return ProtocolOutcome::Ok(build_result(&sent_msg_id, last_pushed, resolved_media, last_remote_ids, complete));
+    return ProtocolOutcome::Ok(build_result(&receipt, &sent_msg_id, last_pushed, resolved_media, last_remote_ids, complete));
   }
   if group_checkpoint.is_some() {
     if sent_msg_id.is_none() {
@@ -2392,7 +2458,7 @@ async fn send_and_receive_via_messaging_room(
         return ProtocolOutcome::FallbackWebView(err);
       }
     }
-    return ProtocolOutcome::Ok(build_result(&sent_msg_id, last_pushed, Vec::new(), last_remote_ids, false));
+    return ProtocolOutcome::Ok(build_result(&receipt, &sent_msg_id, last_pushed, Vec::new(), last_remote_ids, false));
   }
 
   ProtocolOutcome::FallbackWebView("Dot 暂未确认回复，未自动重发。请先检查当前对话，避免重复发送。".to_string())
@@ -4313,6 +4379,11 @@ async fn send_and_stream_with_session(
     ProtocolOutcome::Ok(profiles) => {
       let mut selected = match select_dot_profile(&profiles, bound_thread_url) {
         Some(p) => p,
+        None if bound_thread_url.is_some() || !profiles.is_empty() => {
+          return ProtocolOutcome::FallbackWebView(
+            "无法确认原 Dot 助手，消息未发送。请检查账号和助手状态后重试。".into()
+          );
+        }
         None => match create_dot_profile(&client, proxy_url, session).await {
           ProtocolOutcome::Ok(p) => p,
           ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
@@ -4321,13 +4392,26 @@ async fn send_and_stream_with_session(
         },
       };
 
-      ensure_dot_resumed(&client, proxy_url, session, &mut selected).await;
+      if tokio::time::timeout(Duration::from_secs(15),
+          ensure_dot_resumed(&client, proxy_url, session, &mut selected)).await.is_err() || selected.is_paused {
+        return ProtocolOutcome::FallbackWebView("Dot 助手尚未恢复，消息未发送，请稍后重试。".into());
+      }
       let canonical_url = format!("https://chatgpt.com/dots/{}", selected.id);
 
-      let room_outcome = ensure_dot_messaging_room(&client, proxy_url, session, &mut selected).await;
-      if let ProtocolOutcome::NeedsAuth(m) = room_outcome {
-        return ProtocolOutcome::NeedsAuth(m);
-      }
+      let room_outcome = match tokio::time::timeout(Duration::from_secs(15),
+        ensure_dot_messaging_room(&client, proxy_url, session, &mut selected)).await {
+        Ok(ProtocolOutcome::NeedsAuth(m)) => return ProtocolOutcome::NeedsAuth(m),
+        Ok(ProtocolOutcome::FallbackWebView(m)) => {
+          // Only a genuinely unavailable room endpoint permits the same assistant's legacy route.
+          let absent = format!("Dot 接口 /tbo/{}/messaging-room 返回 HTTP 404", selected.id);
+          if !m.starts_with(&absent) {
+            return ProtocolOutcome::FallbackWebView(format!("未确认 Dot 房间，消息未发送。{m}"));
+          }
+          ProtocolOutcome::FallbackWebView(m)
+        }
+        Ok(other) => other,
+        Err(_) => return ProtocolOutcome::FallbackWebView("确认 Dot 房间超时，消息未发送。".into()),
+      };
 
       if let ProtocolOutcome::Ok(room_id) = room_outcome {
         let room_reply = send_and_receive_via_messaging_room(
@@ -4803,10 +4887,16 @@ mod tests {
     let sec = select_dot_profile(&profiles, Some("https://chatgpt.com/dots/dot_secondary")).unwrap();
     assert_eq!(sec.id, "dot_secondary");
 
-    // Stale Codex thread URL falls back to primary Dot (dot_primary)
-    let fixed = select_dot_profile(&profiles, Some("https://chatgpt.com/dots/th_old_codex")).unwrap();
-    assert_eq!(fixed.id, "dot_primary");
-    assert!(fixed.is_paused);
+    assert!(select_dot_profile(&profiles, Some("https://chatgpt.com/dots/th_old_codex")).is_none());
+    assert!(select_dot_profile(&profiles, Some("invalid")).is_none());
+    assert!(select_dot_profile(&profiles, Some("https://chatgpt.com/dots/dot_secondary?room=room_prim")).is_none());
+    assert_eq!(select_dot_profile(&profiles, Some("dot://room_sec")).unwrap().id, "dot_secondary");
+    assert_eq!(select_dot_profile(&profiles, None).unwrap().id, "dot_primary");
+    let mut stale = profiles.clone();
+    stale[0].status = Some("disabled".into());
+    assert!(select_dot_profile(&stale, Some("dot://dot_secondary")).is_none());
+    let duplicate = vec![profiles[0].clone(), profiles[0].clone()];
+    assert!(select_dot_profile(&duplicate, Some("dot://dot_secondary")).is_none());
 
     // ListThreads strict filter must ignore non-aeon (Codex) threads
     let only_codex = serde_json::json!({

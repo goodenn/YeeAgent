@@ -5368,21 +5368,8 @@ async fn merge_studio_history_into_stream_state(
   state: &mut MuseStreamState,
   progress_tx: &Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> bool {
-  let mut entries = if !state.sent_node_id.trim().is_empty() {
-    muse_studio_history_turn(hist_val, &state.sent_node_id)
-  } else if let Some(base_seq) = state.baseline_history_seq {
-    muse_history_entries_after_seq(hist_val, base_seq)
-  } else {
-    Vec::new()
-  };
-  if entries.is_empty()
-    && state.sent_node_id.trim().is_empty()
-    && state.baseline_history_seq.is_none()
-    && state.session_id.is_some()
-    && muse_awaiting_expected_media(state)
-  {
-    entries = muse_studio_latest_history_turn(hist_val);
-  }
+  let entries = scoped_recovery_entries(hist_val, &state.sent_node_id,
+    &state.seen_message_ids, state.baseline_history_seq, true);
   for entry in &entries {
     collect_muse_widgets_from_value(entry, &mut state.widgets);
     if let Some(mid) = muse_field(entry, "message_id").or_else(|| muse_field(entry, "id")) {
@@ -5456,14 +5443,47 @@ async fn poll_studio_history_into_stream_state(
   }
 }
 
-fn muse_history_entries_after_seq<'a>(hist_val: &'a Value, min_seq: i64) -> Vec<&'a Value> {
-  muse_history_entries_sorted(hist_val)
-    .into_iter()
-    .filter(|e| {
-      (history_entry_role(e) == "assistant" || muse_event_name(e) == "delta.presentation")
-        && e.get("seq").and_then(Value::as_i64).is_some_and(|seq| seq > min_seq)
-    })
-    .collect()
+// A sequence watermark is a lower bound, never proof of who sent a turn.
+// A second device can append messages to the same session during reconnect.
+fn scoped_recovery_entries<'a>(
+  history: &'a Value, node: &str, seen: &HashSet<String>, baseline: Option<i64>, studio: bool,
+) -> Vec<&'a Value> {
+  let mut rows = if studio && !node.trim().is_empty() {
+    muse_studio_history_turn(history, node)
+  } else {
+    muse_history_turn(history, node, Some(seen))
+  };
+  if rows.is_empty() && !seen.is_empty() && !node.trim().is_empty()
+    && muse_history_turn_window(history, node.trim()).is_none()
+  {
+    rows = muse_history_turn(history, "", Some(seen));
+  }
+  if let Some(seq) = baseline {
+    rows.retain(|row| row.get("seq").and_then(Value::as_i64).is_none_or(|n| n > seq));
+  }
+  rows
+}
+
+#[test]
+fn recovery_rejects_unrelated_turns_and_accepts_seen_message_after_truncation() {
+  let history = serde_json::json!([
+    {"seq":6,"role":"assistant","message_id":"other"},
+    {"seq":5,"role":"user","node_id":"later"},
+    {"seq":4,"role":"assistant","message_id":"mine"},
+    {"seq":3,"role":"user","node_id":"current"},
+    {"seq":2,"role":"assistant","message_id":"previous"}
+  ]);
+  for studio in [false, true] {
+    let mut ids = HashSet::new();
+    assert!(scoped_recovery_entries(&history, "", &ids, None, studio).is_empty());
+    assert!(scoped_recovery_entries(&history, "missing", &ids, Some(2), studio).is_empty());
+    let rows = scoped_recovery_entries(&history, "current", &ids, Some(2), studio);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["message_id"], "mine");
+    ids.insert("mine".to_owned());
+    assert_eq!(scoped_recovery_entries(&history, "missing", &ids, Some(2), studio).len(), 1);
+    assert!(scoped_recovery_entries(&history, "", &ids, Some(4), studio).is_empty());
+  }
 }
 
 fn muse_history_latest_meta(hist_val: &Value) -> (Option<i64>, Option<String>) {
@@ -5493,9 +5513,8 @@ async fn try_recover_muse_reply_from_history(
   state: &mut MuseStreamState,
 ) -> bool {
   let has_node = !state.sent_node_id.trim().is_empty();
-  let has_seq = state.baseline_history_seq.is_some();
   let has_seen = !state.seen_message_ids.is_empty();
-  if !has_node && !has_seq && !has_seen {
+  if !has_node && !has_seen {
     return false;
   }
   let hist_path = muse_history_path_with_limit(state.session_id.as_deref(), 30);
@@ -5519,17 +5538,8 @@ async fn try_recover_muse_reply_from_history(
   let mut recovered_any = false;
   if let Ok((st, hist_val)) = hist_res {
     if (200..300).contains(&st) {
-      let mut entries = if let Some(base_seq) = state.baseline_history_seq {
-        muse_history_entries_after_seq(&hist_val, base_seq)
-      } else if has_node {
-        muse_history_turn(&hist_val, &state.sent_node_id, Some(&state.seen_message_ids))
-      } else {
-        Vec::new()
-      };
-      if entries.is_empty() && state.baseline_history_seq.is_none() && has_seen {
-        entries = muse_history_turn(&hist_val, "", Some(&state.seen_message_ids));
-      }
-      collect_muse_widgets_from_value(&hist_val, &mut state.widgets);
+      let entries = scoped_recovery_entries(&hist_val, &state.sent_node_id,
+        &state.seen_message_ids, state.baseline_history_seq, false);
       for entry in &entries {
         collect_muse_widgets_from_value(entry, &mut state.widgets);
       }
@@ -5645,26 +5655,13 @@ async fn finalize_muse_reply_media(
     .await
   {
     Ok((st, val)) if (200..300).contains(&st) => {
-      let hist_entries = if use_full_turn_window {
-        muse_studio_history_turn(&val, &state.sent_node_id)
-      } else if !state.sent_node_id.trim().is_empty() || !state.seen_message_ids.is_empty() {
-        muse_history_turn(&val, &state.sent_node_id, Some(&state.seen_message_ids))
-      } else if let Some(base_seq) = state.baseline_history_seq {
-        muse_history_entries_after_seq(&val, base_seq)
-      } else {
-        muse_studio_latest_history_turn(&val)
-      };
+      let hist_entries = scoped_recovery_entries(&val, &state.sent_node_id,
+        &state.seen_message_ids, state.baseline_history_seq, use_full_turn_window);
       for entry in &hist_entries {
         collect_muse_widgets_from_value(entry, &mut state.widgets);
       }
-      if state.reply_text.contains("[[hatch_widget:") {
-        collect_muse_widgets_from_value(&val, &mut state.widgets);
-        for entry in muse_history_entries_sorted(&val) {
-          collect_muse_widgets_from_value(entry, &mut state.widgets);
-        }
-      }
       let hist_cands = if use_full_turn_window {
-        collect_studio_history_candidates_and_text(&val, &state.sent_node_id).1
+        collect_studio_candidates_and_text_from_entries(hist_entries).1
       } else {
         extract_muse_media_from_entries(&hist_entries)
       };
@@ -7577,6 +7574,7 @@ async fn stream_muse_reply_core_ext(
   let mut last_probe_at = Instant::now();
   let mut last_studio_hist_poll_at = Instant::now();
   let mut last_reply_hist_poll_at = Instant::now();
+  let mut foreground = crate::protocol_client::foreground_generation();
   let mut fatal_reconnects = 0u32;
   let mut auto_rounds = 0usize;
   let baseline_other_approval_ids: HashSet<String> = match pre_send_approval_ids {
@@ -7775,14 +7773,13 @@ async fn stream_muse_reply_core_ext(
       }
     }
 
-    if (!state.sent_node_id.trim().is_empty()
-      || state.baseline_history_seq.is_some()
-      || !state.seen_message_ids.is_empty())
+    let resumed = crate::protocol_client::take_foreground_change(&mut foreground);
+    if (!state.sent_node_id.trim().is_empty() || !state.seen_message_ids.is_empty())
       && (!muse_state_has_output(&state) || !state.saw_message_done || fatal_reconnects > 0)
-      && started_at.elapsed() >= Duration::from_secs(12)
-      && state.last_meaningful_event_at.elapsed() >= Duration::from_secs(8)
-      && last_reply_hist_poll_at.elapsed()
-        >= Duration::from_secs(if fatal_reconnects > 0 { 6 } else { 12 })
+      && ((resumed && last_reply_hist_poll_at.elapsed() >= Duration::from_secs(2))
+        || (started_at.elapsed() >= Duration::from_secs(12)
+          && state.last_meaningful_event_at.elapsed() >= Duration::from_secs(8)
+          && last_reply_hist_poll_at.elapsed() >= Duration::from_secs(if fatal_reconnects > 0 { 6 } else { 12 })))
     {
       last_reply_hist_poll_at = Instant::now();
       if try_recover_muse_reply_from_history(conn, proxy_url, cookie_header, &mut state).await {
@@ -9550,7 +9547,7 @@ async fn send_on_connected_muse(
         return ProtocolOutcome::FallbackWebView(format!("Muse chat.stream 发送失败: {e}"));
       }
       Err((true, e)) => {
-        return ProtocolOutcome::FallbackWebView(format!("Muse chat.stream 发送失败: {e}"));
+        return ProtocolOutcome::FallbackWebView(format!("Muse 提交结果未知，未自动重发，请先核对网页会话。{e}"));
       }
     }
 

@@ -21597,3 +21597,43 @@ html[data-theme="dark"] .pool-warn-hint {
  .wx-mobile .dot-header .cue-direct-sub {padding-left:0;gap:2px}
  .wx-mobile .dot-header .cue-direct-sub .mobile-channel {font-size:10px}
 }
+
+/* YeeAgent iOS • only the Muse and Dot direct sheets. */
+:root[data-platform="ios"] .wx-mobile .yee-direct-ios .wx-mob-chat-header.dot-header {
+  padding:calc(env(safe-area-inset-top,0px) + 3px) calc(env(safe-area-inset-right,0px) + 6px) 4px calc(env(safe-area-inset-left,0px) + 3px);
+  overflow:visible;position:relative;z-index:5;
+}
+.yee-direct-ios .dot-header .mobile-id-line .cue-direct-name {font-size:15px;letter-spacing:-.2px}
+.yee-direct-ios .dot-header .cue-direct-actions > button.wx-hdr-btn,
+.yee-direct-ios .dot-header .mobile-chat-back-btn,
+.yee-direct-ios .yee-chat-menu > summary.wx-hdr-btn {
+  min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;
+}
+.yee-direct-ios .dot-header button.mobile-chat-back-btn {font-size:21px}
+.yee-chat-menu {position:relative;flex:none}
+.yee-chat-menu summary {list-style:none;cursor:pointer}
+.yee-chat-menu summary::-webkit-details-marker {display:none}
+.yee-chat-tools {
+  position:absolute;right:0;top:100%;width:max-content;max-width:80vw;padding:4px;
+  background:var(--wx-panel-bg);border:1px solid var(--glass-inner-border);border-radius:16px;
+  box-shadow:0 8px 28px rgb(0 0 0 / .14);overflow:hidden;
+}
+.yee-chat-tools button {
+  display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 14px;
+  color:var(--yee-ink);font:inherit;font-size:15px;border:0;border-radius:10px;background:transparent;
+}
+.yee-chat-tools button:active,.yee-chat-menu[open] summary {background:var(--wx-mob-hover)}
+.yee-chat-tools button:disabled {opacity:.45}
+.yee-chat-tools #dot-logout-btn {border-top:1px solid var(--glass-inner-border);border-radius:0}
+.wx-mobile .yee-direct-ios .group-composer .group-input-row .composer-input-box .group-chat-input {
+  font-size:16px;line-height:21px;min-height:39px;padding:9px 10px;
+}
+.wx-mobile .yee-direct-ios .group-input-row #cue-direct-send-btn {
+  display:flex;align-items:center;justify-content:center;min-width:40px;height:40px;padding:0 9px;
+  border:0;border-radius:22px;background:#196858;color:#fff;box-shadow:none;
+}
+:root[data-theme="dark"] .wx-mobile .yee-direct-ios .group-input-row #cue-direct-send-btn {background:#91d7bd;color:#113d33}
+:root.ios-kb-open .wx-mobile .direct-fullscreen-overlay.yee-direct-ios .group-composer.cue-direct-composer {
+  margin:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);padding:4px 8px 7px;
+  border-radius:0;box-shadow:none;
+}

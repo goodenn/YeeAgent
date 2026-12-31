@@ -1007,3 +1007,20 @@ mod tests {
     assert!(!is_proxy_or_waf_html_error(403, r#"{"error":"session expired"}"#));
   }
 }
+
+// Only running turns observe this counter. Resuming never starts idle accounts.
+static FOREGROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "ios")]
+pub(crate) fn ios_resumed() {
+  FOREGROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn foreground_generation() -> u64 {
+  FOREGROUND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn take_foreground_change(previous: &mut u64) -> bool {
+  let current = foreground_generation();
+  std::mem::replace(previous, current) != current
+}

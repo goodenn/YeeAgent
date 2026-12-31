@@ -4920,6 +4920,8 @@ pub fn run() {
       }
       #[cfg(mobile)]
       if let tauri::RunEvent::Resumed = event {
+        #[cfg(target_os = "ios")]
+        protocol_client::ios_resumed();
         if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
           mgr.trigger_cloud_pull_on_resume(app_handle, 60_000);
         }
