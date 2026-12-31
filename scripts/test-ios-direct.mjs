@@ -136,3 +136,73 @@ for (const mode of ["left","right","short","vertical","center","input","scroll",
   assert.equal(menu.open,mode!=="menu");
 }
 console.log("14 iOS edge navigation cases passed");
+
+for (const mode of ["recent","ambiguous","fail"]) {
+  const modal={kind:"cue-auth",providerId:"muse",uuid:"a"};
+  const messages=[{role:"assistant",content:"已读",id:"1"}];
+  const ctx={modal, museHistoryEpoch:0,museHistory:null,document:{hidden:false,querySelector:()=>null},
+    window:{setTimeout(fn){ctx.cb=fn;}},pendingDirectSubmissions:new Set(),tHtml:x=>x,escapeHtml:x=>x,
+    snapshot:{accounts:[{...modal,lightweightChat:true,authState:"authenticated"}],
+      cueDirectChats:[{providerId:"muse",accountUuid:"a",messages}]},
+    async invoke(){if(mode==="fail")throw Error("offline");
+      return [["assistant","已读"],["user","网页问题"],["assistant",mode==="ambiguous"?"已读":"网页回复"]];}};
+  vm.runInNewContext(historyCode,ctx)("a");
+  await ctx.cb();
+  assert.equal(ctx.museHistory.after,"1");
+  assert.match(ctx.museHistory.html,mode==="fail"?/同步失败/:mode==="ambiguous"?/独立显示/:/网页回复/);
+  if(mode==="recent")assert.doesNotMatch(ctx.museHistory.html,/已读/);
+  assert.equal(messages.length,1);
+}
+
+const settings = {
+  "auto-approve":"autoApprove","shared-ip-warning":"sharedIpWarningEnabled",
+  "protocol-transport":"enableProtocolTransport","muse-direct-include-history":"museDirectIncludeHistory",
+  "reply-notification":"replyNotificationEnabled","reply-sound":"replySoundEnabled",
+  "notify-background-only":"notifyOnlyWhenBackground"
+};
+const rust = readFileSync("src-tauri/src/lib.rs","utf8");
+function control(id,ctx) {
+  const selector = 'document.querySelector<HTMLInputElement>("#modal-'+id+'")?.addEventListener(';
+  const start=source.indexOf(selector);
+  assert.ok(start>=0,id);
+  const end=source.indexOf("\n  });",start);
+  vm.runInNewContext(stripTypeScriptTypes(source.slice(start,end+6)),ctx);
+}
+const ctx={modal:{kind:"settings"},ensureNotifyAudioContext(){},
+  document:{querySelector:()=>({addEventListener(_,fn){ctx.fire=fn;}})}};
+for (const [id,key] of Object.entries(settings)) {
+  control(id+"-checkbox",ctx);
+  for(const checked of [true,false]) {
+    ctx.fire({currentTarget:{checked}});
+    assert.equal(ctx.modal[key],checked,key);
+  }
+  assert.ok(source.includes(key+": currentModal."+key),key);
+  assert.ok(rust.includes(key.replace(/[A-Z]/g,m=>"_"+m.toLowerCase())+": Option<bool>"),key);
+}
+control("reply-sound-volume",ctx);
+const audioCode=handler("function playReplyNotificationSound(", "type DesktopSidebarLayout", "playReplyNotificationSound");
+const gains=[],played=[];
+const audioCtx={state:"running",destination:{},decodeAudioData:async()=>({duration:8}),
+  createBufferSource:()=>({connect(){},start(...args){played.push(args)},stop(){}}),
+  createGain(){const node={gain:{value:1},connect(){}};gains.push(node);return node;}};
+const env={snapshot:{platform:"ios",settings:{}},notifyGeneration:0,notifySource:null,
+ sharedNotifyAudioStopTimer:null,sharedNotifyAudioEl:null,lastReplySoundAt:0,
+ resolveReplySoundPreset:()=>({src:"preset"}),ensureNotifyAudioContext:()=>audioCtx,
+ fetch:async()=>({arrayBuffer:async()=>new ArrayBuffer(1)}),playBuiltInChime(){throw Error("unexpected fallback")}};
+const play=vm.runInNewContext(audioCode,env);
+for(const value of [10,50,100]) {
+  ctx.fire({currentTarget:{value:String(value)}});
+  assert.equal(ctx.modal.replySoundVolume,value);
+  env.snapshot.settings.replySoundVolume=value;
+  env.lastReplySoundAt=0;
+  play(false);
+  await new Promise(setImmediate);
+  assert.equal(gains.at(-1).gain.value,value/100);
+  assert.equal(played.at(-1)[2],4);
+}
+play(true,{volume:10});
+play(true,{volume:75,customDataUrl:"data:audio/wav;base64,AA=="});
+await new Promise(setImmediate);
+assert.equal(played.length,4);
+assert.equal(gains.at(-1).gain.value,0.75);
+console.log("PASS Muse boundary, settings on/off, 10/50/100% audio gain, stale preview cancellation");

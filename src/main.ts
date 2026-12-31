@@ -3343,6 +3343,8 @@ function resolveReplySoundPreset(id?: string | null) {
 }
 
 let sharedNotifyAudioCtx: AudioContext | null = null;
+let notifyGeneration = 0;
+let notifySource: AudioBufferSourceNode | null = null;
 let sharedNotifyAudioEl: HTMLAudioElement | null = null;
 let sharedNotifyAudioStopTimer: number | null = null;
 let lastReplySoundAt = 0;
@@ -3445,6 +3447,9 @@ function playReplyNotificationSound(
   const audioSrc =
     customDataUrl && customDataUrl.startsWith("data:audio/") ? customDataUrl : preset.src;
 
+  const generation = ++notifyGeneration;
+  notifySource?.stop();
+  notifySource = null;
   void (async () => {
     try {
       if (sharedNotifyAudioStopTimer !== null) {
@@ -3455,6 +3460,32 @@ function playReplyNotificationSound(
         sharedNotifyAudioEl.pause();
         sharedNotifyAudioEl.currentTime = 0;
       }
+    } catch { /* Previously detached player. */ }
+    try {
+      const ctx = ensureNotifyAudioContext();
+      if (ctx) {
+        if (ctx.state !== "running") await ctx.resume();
+        const res = await fetch(audioSrc);
+        const buf = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(buf);
+        if (generation !== notifyGeneration) return;
+        const src = ctx.createBufferSource();
+        src.onended = () => { if (notifySource === src) notifySource = null; };
+        src.buffer = decoded;
+        const gain = ctx.createGain();
+        gain.gain.value = vol;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0, 0, Math.min(4, decoded.duration || 4));
+        notifySource = src;
+        return;
+      }
+    } catch {
+    }
+    if (generation !== notifyGeneration) return;
+    // iOS can ignore HTMLMediaElement.volume. Keep the gain-controlled fallback.
+    if (snapshot?.platform === "ios") return playBuiltInChime(vol);
+    try {
       const audio = new Audio(audioSrc);
       audio.volume = vol;
       sharedNotifyAudioEl = audio;
@@ -3467,24 +3498,6 @@ function playReplyNotificationSound(
       }, 4000);
       await audio.play();
       return;
-    } catch {
-    }
-    try {
-      const ctx = ensureNotifyAudioContext();
-      if (ctx) {
-        if (ctx.state === "suspended") await ctx.resume();
-        const res = await fetch(audioSrc);
-        const buf = await res.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(buf);
-        const src = ctx.createBufferSource();
-        src.buffer = decoded;
-        const gain = ctx.createGain();
-        gain.gain.value = vol;
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(0, 0, Math.min(4, decoded.duration || 4));
-        return;
-      }
     } catch {
     }
     await playBuiltInChime(vol);
@@ -11930,7 +11943,7 @@ function rememberMuseMode(uuid: string, native: boolean) {
 }
 let navSwitchGen = 0;
 let museHistoryEpoch = 0;
-let museHistory: { uuid: string; topic: string; html: string } | null = null;
+let museHistory: { uuid: string; topic: string; after: string; html: string } | null = null;
 
 function scheduleMuseHistory(uuid: string, manual = false) {
   const epoch = ++museHistoryEpoch;
@@ -11946,26 +11959,37 @@ function scheduleMuseHistory(uuid: string, manual = false) {
         chat()?.messages.some(m => ["sending","streaming","queued"].includes(m.status))) return;
     const present = (html: string) => {
       if (!current()) return;
-      museHistory = { uuid, topic, html };
+      museHistory = { uuid, topic, html, after: chat()?.messages.slice(-1)[0]?.id ?? "" };
       const area = document.querySelector<HTMLElement>("#yee-muse-history");
       if (!area) return;
       const scroller = area.parentElement;
       const height = scroller?.scrollHeight ?? 0;
       const offset = scroller?.scrollTop ?? 0;
+      scroller?.append(area);
       area.innerHTML = html;
-      if (manual) area.scrollIntoView({ block: "start" });
-      else if (scroller && offset > 0) scroller.scrollTop = offset + scroller.scrollHeight - height;
+      if (manual) area.scrollIntoView({ block: "end" });
+      else if (scroller && height - offset - scroller.clientHeight < 72) scroller.scrollTop = scroller.scrollHeight;
     };
-    if (manual) present(tHtml("正在同步…"));
+
     try {
       const rows = await invoke<[string, string][]>("recent_muse_text", { uuid });
       if (!current()) return;
-      if (!rows.length) { present(manual ? tHtml("暂无远端文字记录") : ""); return; }
-      const messages = rows.map(([role, text]) =>
-        `<p><strong>${role === "user" ? tHtml("我") : "Muse"}</strong> ${escapeHtml(text)}</p>`).join("");
-      present(`<details ${manual || !chat()?.messages.length ? "open" : ""}><summary>${tHtml("Muse 最近记录")} · ${rows.length}</summary>${messages}</details>`);
+      if (!rows.length) { present(tHtml("当前 Muse 会话暂无远端文字记录")); return; }
+      const local = chat()?.messages ?? [];
+      const last = local[local.length - 1];
+      // Only align a unique, exact boundary. Never write remote text into send context.
+      const matches = rows.flatMap(([role, text], i) =>
+        last && role === last.role && text.trim() === last.content.trim() ? [i] : []);
+      const aligned = matches.length === 1;
+      const tail = aligned ? rows.slice(matches[0] + 1) : rows;
+      const bubbles = (items: [string,string][]) => items.map(([role, text]) =>
+        `<p class="${role === "user" ? "yee-user" : "yee-assistant"}"><strong>${role === "user" ? tHtml("我") : "Muse"}</strong> ${escapeHtml(text)}</p>`).join("");
+      const archive = aligned && manual ? `<details open><summary>${tHtml("此前的远端记录")}</summary>${bubbles(rows.slice(0, matches[0]+1))}</details>` : "";
+      present(archive + (tail.length ? `<div class="yee-record-label">${tHtml(aligned ? "Muse · 远端新消息" : "Muse · 最近远端记录（独立显示）")}</div>${bubbles(tail)}` : ""));
     } catch {
-      if (manual) present(tHtml("同步失败，本地对话已保留。可打开网页查看。"));
+      const prior = museHistory?.uuid === uuid && museHistory.topic === topic ? museHistory.html : "";
+      present((prior.startsWith("<") ? prior.split("<!--sync-error-->")[0] : "") +
+        "<!--sync-error-->" + tHtml("同步失败，本地对话已保留。可从右上角重试或打开网页查看。"));
     }
   }, manual ? 0 : 500);
 }
@@ -13688,7 +13712,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </label>
       <div class="modal-hint">${isMobile ? t("开启后，单聊/群聊协议模式的工具授权请求将自动允许，并跳过删除/退出/支付等高危操作。") : t("开启后，单聊/群聊协议模式与保活网页的工具授权请求将自动允许，并跳过删除/退出/支付等高危操作。")}</div>
       <label class="setting-row" for="modal-protocol-transport-checkbox">
-        <span class="setting-label">${tHtml("启用协议直连加速（Hark / Muse / Cue / 小豆，失败自动回退 WebView）")}</span>
+        <span class="setting-label">${state.platform === "ios" ? tHtml("允许可选协议群聊直连（Muse 轻量单聊请在账号内切换）") : tHtml("启用协议直连加速（Hark / Muse / Cue / 小豆，失败自动回退 WebView）")}</span>
         <input id="modal-protocol-transport-checkbox" class="setting-checkbox" type="checkbox" ${modal.enableProtocolTransport ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
       <label class="setting-row" for="modal-muse-direct-include-history-checkbox">
@@ -13893,7 +13917,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <span class="setting-label">${tHtml("仅窗口后台或非当前会话时提醒")}</span>
           <input id="modal-notify-background-only-checkbox" class="setting-checkbox" type="checkbox" ${modal.notifyOnlyWhenBackground ? "checked" : ""} ${saving ? "disabled" : ""} />
         </label>
-        <div class="modal-hint">${tHtml("覆盖协议直聊与群聊 AI 回复，可随时关闭通知或声音；网页模式不触发。")}</div>
+        <div class="modal-hint">${tHtml("适用于协议直聊与群聊，网页模式不触发。拖动后松手可试听，音量仅控制应用内提示音。")}</div>
       </div>
     `;
 
@@ -19451,6 +19475,10 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
   );
 
   const isMobile = isMobilePlatform(state.platform);
+  const remote = museHistory?.uuid === cfg.uuid && museHistory.topic === (directChat?.activeTopicId ?? "") ? museHistory : null;
+  const remoteHtml = isMobile && cfg.providerId === "muse" && cfg.canSwitchWebView && state.platform === "ios" && !q
+    ? `<div id="yee-muse-history">${remote?.html ?? ""}</div>` : "";
+  const boundary = remote?.after ? page.messages.findIndex(m => m.id === remote.after) : -1;
   let prevDirectMsgMs: number | null = null;
   const msgsHtml =
     allMessages.length === 0
@@ -19585,6 +19613,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                 </div>
               `;
             })
+            .map((html, index) => index === boundary ? html + remoteHtml : html)
             .join("");
 
   const canNewTopic = allMessages.length > 0 || Boolean(directChat?.threadUrl);
@@ -19642,6 +19671,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
 
   const compactDot = isMobile && cfg.providerId === "dot";
   const compactMuse = isMobile && cfg.providerId === "muse" && cfg.canSwitchWebView;
+  const timeline = boundary >= 0 ? msgsHtml : allMessages.length && remote ? remoteHtml + msgsHtml : msgsHtml + remoteHtml;
   const compactChat = compactDot || compactMuse;
   const headerHtml =
     !isMobile && !cfg.isModal
@@ -19733,7 +19763,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       }
       ${cfg.drawerHtml ?? ""}
       ${cueStageError ? `<div class="update-error-box cue-direct-err" role="alert">${escapeHtml(tBackend(cueStageError))}</div>` : ""}
-      <div class="group-messages" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${compactMuse && state.platform === "ios" ? `<div id="yee-muse-history">${museHistory?.uuid === cfg.uuid && museHistory.topic === (directChat?.activeTopicId ?? "") ? museHistory.html : ""}</div>` : ""}${renderHistory(page)}${msgsHtml}</div>
+      <div class="group-messages" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${renderHistory(page)}${timeline}</div>
       <div class="group-composer cue-direct-composer">
         <input id="direct-file-input" type="file" multiple hidden />
         <div id="direct-slash-menu" class="group-mention-menu slash-menu" hidden></div>
@@ -32907,6 +32937,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const pctEl = document.querySelector("#modal-reply-sound-volume-pct");
     if (pctEl) pctEl.textContent = `${val}%`;
   });
+  document.querySelector("#modal-reply-sound-volume")?.addEventListener("change", () => {
+    if (modal.kind === "settings" && modal.replySoundEnabled && !modal.saving) {
+      playReplyNotificationSound(true, { volume: modal.replySoundVolume,
+        preset: modal.replySoundPreset, customDataUrl: modal.replySoundCustomDataUrl });
+    }
+  });
   document.querySelectorAll<HTMLButtonElement>("[data-reply-sound-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (modal.kind !== "settings" || modal.saving) return;
@@ -37444,6 +37480,7 @@ async function bootstrap(): Promise<void> {
       !document.hidden && modal.kind === "cue-auth" && modal.providerId === providerId && modal.uuid === uuid;
     resumeTimer = window.setTimeout(async () => {
       if (!current() || pendingDirectSubmissions.has(providerId + ":" + uuid)) return;
+      if (providerId === "muse" && snapshot?.accounts?.some(a => a.uuid === uuid && a.providerId === "muse" && a.lightweightChat)) scheduleMuseHistory(uuid);
       const seq = snapshotEventSeq;
       try {
         const fresh = await invoke<ManagerSnapshot>("get_manager_state");
@@ -37875,7 +37912,7 @@ async function bootstrap(): Promise<void> {
     withBootTimeout(
       listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
-    const isFocused = Boolean(p.windowFocused) || document.hasFocus();
+    const isFocused = !document.hidden && (Boolean(p.windowFocused) || document.hasFocus());
     const viewingSameGroup = Boolean(
       snapshot &&
         p.kind === "group" &&
@@ -37890,9 +37927,9 @@ async function bootstrap(): Promise<void> {
         p.providerId &&
         p.accountUuid &&
         viewMode === "provider" &&
-        snapshot.activeAccount?.providerId === p.providerId &&
-        snapshot.activeAccount?.uuid === p.accountUuid &&
-        (!isMobilePlatform(snapshot.platform) || modal.kind === "cue-auth")
+        (isMobilePlatform(snapshot.platform)
+          ? modal.kind === "cue-auth" && modal.providerId === p.providerId && modal.uuid === p.accountUuid
+          : snapshot.activeAccount?.providerId === p.providerId && snapshot.activeAccount?.uuid === p.accountUuid)
     );
     const extNotifyTarget: ExtensionUnreadTarget | null =
       p.kind === "group" && p.groupId

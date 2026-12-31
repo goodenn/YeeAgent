@@ -636,24 +636,30 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     original.push([el,prop,el.style.getPropertyValue(prop),el.style.getPropertyPriority(prop)]);
     el.style.setProperty(prop,value,'important');
   }
-  const fields='textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"]';
+  const fields='textarea,input:not([type]),input[type=text],input[type=search],[contenteditable]:not([contenteditable="false"]),[role="textbox"]';
   const actions='button,a,[role="tab"],[role="button"],input[type="file"],[tabindex="0"],svg';
   let previous = null, observing = null;
   const resize = new ResizeObserver(update);
   // Keep the page's DOM order and event handlers. Only move two independent
   // rows when the bottom toolbar and chat editor are both unambiguous.
   function findTabs(width,bottom) {
-    for (const item of document.querySelectorAll('nav,[role="navigation"],[role="tablist"],button,[role="tab"]')) {
+    for (const item of document.querySelectorAll('nav,[role=navigation],[role=tablist],button,[role=tab],[role=button],svg,img')) {
       const first=item.getBoundingClientRect();
       if (!first.width || first.bottom<bottom-190 || first.top>Math.max(bottom,innerHeight)) continue;
       for (let bar=item;bar && bar!==document.body;bar=bar.parentElement) {
         const r=bar.getBoundingClientRect();
         if (r.height>135) break;
         if (r.width<width*.76 || r.height<28 || bar.querySelector(fields)) continue;
-        const icons=Array.from(bar.querySelectorAll('button,a,[role="tab"],[role="button"]'))
-          .filter(el=>!el.parentElement?.closest('button,a,[role="tab"],[role="button"]'))
-          .map(el=>el.getBoundingClientRect()).filter(box=>box.width>10 && box.height>10);
-        if(icons.length===6 && Math.max(...icons.map(b=>b.top))-Math.min(...icons.map(b=>b.top))<16)
+        // Cluster by icon centres. A tab can be a div, an SVG, or a nested button.
+        const icons=Array.from(bar.querySelectorAll(actions+',img'))
+          .map(el=>el.getBoundingClientRect()).filter(box=>box.width>10 && box.width<width*.24 && box.height>10);
+        const centres=[];
+        for(const box of icons){
+          const x=box.left+box.width/2;
+          if(!centres.some(c=>Math.abs(c-x)<18)) centres.push(x);
+        }
+        if(centres.length===6 && Math.max(...centres)-Math.min(...centres)>width*.68 &&
+           Math.max(...icons.map(b=>b.top+b.height/2))-Math.min(...icons.map(b=>b.top+b.height/2))<22)
           return bar;
       }
     }
@@ -691,7 +697,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   function sync() {
     raf = 0;
     restore();
-    const height = Math.min(vv.height,nativeHeight || vv.height);
+    const height = nativeHeight && Math.abs(vv.height-nativeHeight)<140 ? nativeHeight : Math.min(vv.height,nativeHeight || vv.height);
     const bottom = vv.offsetTop + height;
     const width = vv.width;
     if (width>600 || height<210 || vv.scale>1.02) {
@@ -704,7 +710,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     // A send may replace the editor before the keyboard starts dismissing.
     let e=document.activeElement;
     if (e===document.body && previous?.isConnected && nativeHeight) e=previous;
-    if (!e?.matches(fields) || e.matches('input') ||
+    if (!e?.matches(fields)) e=e?.closest(fields) || window.getSelection()?.anchorNode?.parentElement?.closest(fields);
+    if (!e?.matches(fields) ||
         e.closest('dialog,[role="dialog"],[role="search"],[aria-modal="true"]')) return;
     const field=e.getBoundingClientRect();
     if (field.width<60 || field.height<10) return;
@@ -718,16 +725,27 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       for(const action of node.querySelectorAll(actions)) {
         const a=action.getBoundingClientRect();
         if (!a.width || !a.height || a.bottom<r.top || a.top>r.bottom || e.contains(action)) continue;
-        left ||= a.right<=field.left+12;
-        right ||= a.left>=field.right-12;
+        left ||= a.left+a.width/2<r.left+r.width*.26;
+        right ||= a.left+a.width/2>r.right-r.width*.26;
       }
       if (left && right) {dock=node;rect=r;break}
+      if (!dock && r.width>width*.8 && r.height>=40 && r.bottom>=bottom-205 &&
+          (left || right || /消息|message/i.test(e.getAttribute('placeholder')||e.getAttribute('aria-label')||''))) {
+        dock=node;rect=r;
+      }
+    }
+    const toolbar=findTabs(width,bottom);
+    if (!dock && toolbar && field.bottom>=bottom-205) {
+      for (let node=e.parentElement;node && node!==document.body;node=node.parentElement) {
+        const r=node.getBoundingClientRect();
+        if(node.contains(toolbar) || r.height>190) break;
+        if(r.width>=width*.76 && r.height>=34) {dock=node;rect=r;break}
+      }
     }
     if (!dock) return;
     previous=e;
     if (observing!==dock) {resize.disconnect();resize.observe(dock);observing=dock}
     const gap=bottom-rect.bottom;
-    const toolbar=findTabs(width,bottom);
     if(toolbar && !toolbar.contains(dock) && !dock.contains(toolbar)) {
       set(toolbar,'visibility','hidden');set(toolbar,'pointer-events','none');
     }
@@ -753,7 +771,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     for(let el=dock.parentElement;el && el!==document.body;el=el.parentElement) {
       const r=el.getBoundingClientRect();
       if(r.bottom>=bottom-8 || getComputedStyle(el).overflowY==='visible') continue;
-      if(r.height>rect.height+64 || r.top<rect.top-42) break;
+      if(r.height>rect.height+64 || r.top<rect.top-42) {
+        if (el.scrollHeight<=el.clientHeight+2 && r.bottom>=rect.bottom-1) set(el,'overflow','visible');
+        continue;
+      }
       mover=el;
     }
     const offset=Math.round(gap-7);
@@ -763,10 +784,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       const base=getComputedStyle(mover).transform;
       set(mover,'transform','translateY('+offset+'px) '+(base==='none'?'':base));
     }
-    set(mover,'z-index','10');
+    if(getComputedStyle(mover).position==='static') set(mover,'position','relative');
+    set(mover,'z-index','1000');
     const moved=e.getBoundingClientRect();
     const hit=document.elementFromPoint(moved.left+moved.width/2,moved.top+moved.height/2);
-    if (!hit || !dock.contains(hit) || Math.abs(dock.getBoundingClientRect().bottom-bottom+7)>3) restore();
+    if (Math.abs(dock.getBoundingClientRect().bottom-bottom+7)>3 ||
+        (hit && !dock.contains(hit) && hit.closest('dialog,[aria-modal=true]'))) restore();
   }
   function update(){
     if (!raf) raf=requestAnimationFrame(sync);
@@ -776,7 +799,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if (document.querySelector(fields)) update();
   });
   initial.observe(document.documentElement,{childList:true,subtree:true});
-  setTimeout(()=>initial.disconnect(),8000);
+  // SPA route changes may mount the editor after login.
+  setTimeout(()=>initial.disconnect(),30000);
   update();
   window.yeeMuseKeyboard = h => {nativeHeight=h;update()};
   vv.addEventListener('resize',update);
@@ -845,6 +869,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private let popupContainer = UIView()
   private let popupHeader = UIView()
   private let popupDomainLabel = UILabel()
+  private let popupBrowserButton = UIButton(type: .system)
+  private var museLink: URL? { didSet { popupBrowserButton.isHidden = museLink == nil } }
   private let popupCloseButton = UIButton(type: .system)
   private let popupWebSlot = UIView()
 
@@ -1205,6 +1231,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupDomainLabel.translatesAutoresizingMaskIntoConstraints = false
     popupHeader.addSubview(popupDomainLabel)
 
+    popupBrowserButton.setTitle(AccountSessionLanguage.text("浏览器打开", "Browser"), for: .normal)
+    popupBrowserButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+    popupBrowserButton.translatesAutoresizingMaskIntoConstraints = false
+    popupBrowserButton.addTarget(self, action: #selector(openMuseLink), for: .touchUpInside)
+    popupBrowserButton.isHidden = true
+    popupBrowserButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+    popupHeader.addSubview(popupBrowserButton)
     popupCloseButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
     popupCloseButton.addTarget(self, action: #selector(handleClosePopupTapped), for: .touchUpInside)
     popupCloseButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1259,7 +1292,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
       popupDomainLabel.leadingAnchor.constraint(equalTo: popupHeader.leadingAnchor, constant: 12),
       popupDomainLabel.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
-      popupDomainLabel.trailingAnchor.constraint(lessThanOrEqualTo: popupCloseButton.leadingAnchor, constant: -8),
+      popupDomainLabel.trailingAnchor.constraint(lessThanOrEqualTo: popupBrowserButton.leadingAnchor, constant: -8),
+      popupBrowserButton.trailingAnchor.constraint(equalTo: popupCloseButton.leadingAnchor, constant: -16),
+      popupBrowserButton.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
+      popupBrowserButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
       popupCloseButton.trailingAnchor.constraint(equalTo: popupHeader.trailingAnchor, constant: -12),
       popupCloseButton.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
@@ -1677,11 +1713,26 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       guard case .success(let allowed) = result, allowed as? Bool == true, let web,
             self.ownsView(web, spec: spec), web === (self.popupWebView ?? self.mainWebView),
             !self.isBeingDismissed, self.presentedViewController == nil, self.view.window != nil else { return }
-      self.handleBackTapped()
+      guard !UIAccessibility.isReduceMotionEnabled else { self.handleBackTapped(); return }
+      let surface = self.popupWebView == nil ? self.view! : self.popupContainer
+      let offset = self.view.bounds.width * (delta.x < 0 ? -1 : 1)
+      self.checkingEdgeBack = true
+      UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: {
+        surface.transform = CGAffineTransform(translationX: offset, y: 0)
+      }) { [weak self, weak web] _ in
+        surface.transform = .identity
+        guard let self else { return }
+        self.checkingEdgeBack = false
+        guard let web, self.ownsView(web, spec: spec), web === (self.popupWebView ?? self.mainWebView),
+              self.presentedViewController == nil, !self.isBeingDismissed else { return }
+        self.finishBack(animated: false)
+      }
     }
   }
 
-  @objc private func handleBackTapped() {
+  @objc private func handleBackTapped() { finishBack(animated: true) }
+
+  private func finishBack(animated: Bool) {
     if !popupContainer.isHidden {
       closePopupWebView()
       return
@@ -1704,7 +1755,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       MuseWarmPage.shared.park(web, spec: spec)
     }
     AccountSessionCoordinator.shared.emitActivityClosed(spec: spec)
-    dismiss(animated: true)
+    dismiss(animated: animated)
   }
 
   @objc private func handleReloadTapped() {
@@ -1771,7 +1822,23 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     return brokerHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") })
   }
 
+  private func isMuseOutbound(_ url: URL) -> Bool {
+    currentSpec.providerId == "muse" && url.scheme?.lowercased() == "https" &&
+      url.host?.lowercased() == "l.meta.ai" && url.user == nil && url.password == nil &&
+      (url.port == nil || url.port == 443) && !isConnectorOAuthPopup && !isConnectorOAuthMain
+  }
+
+  @objc private func openMuseLink() {
+    guard let url = museLink, isMuseOutbound(url) else { return }
+    UIApplication.shared.open(url, options: [:]) { [weak self] ok in
+      guard let self, self.museLink == url else { return }
+      if ok { self.closePopupWebView() }
+      else { self.popupDomainLabel.text = AccountSessionLanguage.text("无法打开", "Open failed") }
+    }
+  }
+
   private func closePopupWebView() {
+    museLink = nil
     isConnectorOAuthPopup = false
     if let popup = popupWebView,
        popup.configuration.userContentController !== mainWebView?.configuration.userContentController {
@@ -1822,6 +1889,16 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       )
     }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+    if isMainFrame, navigationAction.request.httpMethod == "GET", isMuseOutbound(url),
+       resolveSourceIsAllowed() {
+      if webView === popupWebView { museLink = url }
+      if navigationAction.navigationType == .linkActivated {
+        decisionHandler(.cancel)
+        if webView === popupWebView { openMuseLink() }
+        else { UIApplication.shared.open(url) }
+        return
+      }
+    }
     if #available(iOS 14.5, *),
        (navigationAction.shouldPerformDownload || (isMainFrame && shouldTreatUrlAsDirectDownload(url, isPopup: webView === popupWebView))),
        (scheme == "https" || scheme == "blob" || scheme == "data"),
@@ -1841,7 +1918,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       return
     }
     if scheme != "https" {
-      if webView === popupWebView && !popupCommitted {
+      if webView === popupWebView && !popupCommitted && museLink == nil {
         closePopupWebView()
       }
       decisionHandler(.cancel)
@@ -1896,7 +1973,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       decisionHandler(.allow)
       return
     }
-    if webView === popupWebView && !popupCommitted {
+    if webView === popupWebView && !popupCommitted && museLink == nil {
       closePopupWebView()
     }
     decisionHandler(.cancel)
@@ -1944,7 +2021,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     } else if navigationResponse.isForMainFrame, scheme == "https",
               !targetIsAllowed,
               !isGoogleAuthSupport {
-      if webView === popupWebView && !popupCommitted {
+      if webView === popupWebView && !popupCommitted && museLink == nil {
         closePopupWebView()
       }
       decisionHandler(.cancel)
@@ -2034,6 +2111,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         return
       }
       if nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102 {
+        return
+      }
+      if museLink != nil {
+        popupDomainLabel.text = AccountSessionLanguage.text("加载失败", "Load failed")
         return
       }
       if !popupCommitted {
@@ -2454,6 +2535,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     ])
     popupWebView = popup
     popupCommitted = false
+    if let url = navigationAction.request.url, isMuseOutbound(url) { museLink = url }
     popupDomainLabel.text = navigationAction.request.url?.host.map { "🔒 \($0)" }
       ?? AccountSessionLanguage.text("登录窗口", "Sign-in window")
     return popup

@@ -21643,3 +21643,10 @@ html[data-theme="dark"] .pool-warn-hint {
 #yee-muse-history summary {cursor:pointer;padding:10px 0;font-weight:500}
 #yee-muse-history p {margin:8px 0 14px;white-space:pre-wrap;color:var(--yee-ink);font-size:15px;line-height:1.5}
 #yee-muse-history:has(details[open]) ~ .group-empty-chat {display:none}
+
+.group-messages:has(#yee-muse-history:not(:empty)) .group-empty-chat {display:none}
+#yee-muse-history {flex-shrink:0}
+#yee-muse-history .yee-record-label {text-align:center;margin:8px 0}
+#yee-muse-history p {max-width:88%;border-radius:16px;padding:10px 14px;background:var(--yee-surface,Canvas)}
+#yee-muse-history p.yee-user {margin-left:auto;background:rgba(92,101,106,.12)}
+#yee-muse-history strong {display:block;font-size:12px;color:var(--yee-secondary)}

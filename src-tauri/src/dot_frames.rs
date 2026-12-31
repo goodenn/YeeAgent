@@ -83,3 +83,17 @@ fn profile_lookup_retry_budget() {
   assert_eq!(profile_delay_ms(1,200),Some(1400));
   assert_eq!(profile_delay_ms(2,0),None);
 }
+
+// A successful HTTP response is not necessarily a sample of the current reply.
+pub(super) fn has_reply_sample(text: &str, media: usize) -> bool {
+  !text.trim().is_empty() || media != 0
+}
+
+#[cfg(test)]
+#[test]
+fn empty_page_cannot_confirm_completion() {
+  assert!(!has_reply_sample("", 0));
+  assert!(!has_reply_sample("  ", 0));
+  assert!(has_reply_sample("文字", 0));
+  assert!(has_reply_sample("", 1));
+}

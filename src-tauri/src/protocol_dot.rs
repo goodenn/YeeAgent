@@ -2211,6 +2211,8 @@ async fn send_and_receive_via_messaging_room(
   let mut foreground = crate::protocol_client::foreground_generation();
   let mut read_client: Option<reqwest::Client> = None;
   let mut failures = 0u32;
+  let mut resume_grace = false;
+  let mut still_generating = false;
   let build_result = |receipt: &DotFollowupMeta, confirmed: &Option<String>, text: String, media: Vec<GroupMediaAttachment>, remote_ids: Vec<String>, complete| {
     let mut meta = receipt.clone();
     meta.sent_msg_id = confirmed.clone();
@@ -2232,6 +2234,13 @@ async fn send_and_receive_via_messaging_room(
       // Replace a potentially dead pooled socket, never repeat the submission.
       read_client = crate::protocol_client::build_fresh_protocol_http_client(proxy_url, 15).ok();
       failures = 0;
+      settled_polls = 0;
+      if !resume_grace && sent_msg_id.is_some() && started.elapsed() >= total_limit.saturating_sub(Duration::from_secs(20)) {
+        resume_grace = true;
+        total_limit = started.elapsed() + Duration::from_secs(25);
+        if dispatch_deadline.is_some() { dispatch_deadline = Some(started + total_limit); }
+        if media_deadline.is_some() { media_deadline = Some(started + total_limit); }
+      }
     }
     let mut deadline = started + total_limit;
     if let Some(dd) = dispatch_deadline {
@@ -2268,19 +2277,18 @@ async fn send_and_receive_via_messaging_room(
     )
     ).await;
     let mut items = match reply {
-      Ok(ProtocolOutcome::Ok(v)) => v
-        .get("items")
-        .and_then(|a| a.as_array())
-        .cloned()
-        .unwrap_or_default(),
+      Ok(ProtocolOutcome::Ok(v)) if v.get("items").is_some_and(Value::is_array) =>
+        v["items"].as_array().cloned().unwrap_or_default(),
       // POST has already happened. NeedsAuth here would restart the whole send.
       Ok(ProtocolOutcome::NeedsAuth(m)) => return ProtocolOutcome::FallbackWebView(m),
-      Ok(ProtocolOutcome::FallbackWebView(m)) if !m.starts_with("请求 Dot 接口失败:") &&
-          !m.contains("返回 HTTP 5") => return ProtocolOutcome::FallbackWebView(m),
+      Ok(ProtocolOutcome::FallbackWebView(m)) if dot_frames::permanent_tls_failure(&m) ||
+          (!m.starts_with("请求 Dot 接口失败:") && !m.contains("返回 HTTP 5") &&
+           !m.contains("返回 HTTP 408")) => return ProtocolOutcome::FallbackWebView(m),
       Ok(ProtocolOutcome::NeedsApproval { .. }) => unreachable!(),
-      Ok(ProtocolOutcome::FallbackWebView(_)) | Err(_) => {
+      Ok(ProtocolOutcome::Ok(_)) | Ok(ProtocolOutcome::FallbackWebView(_)) | Err(_) => {
+        settled_polls = 0;
         failures += 1;
-        if failures >= 5 { break; }
+        if failures >= 7 { break; }
         read_client = crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 15).ok();
         continue;
       }
@@ -2332,6 +2340,12 @@ async fn send_and_receive_via_messaging_room(
       Some(after_query),
     );
 
+    if snap.in_progress { still_generating = true; }
+    if !dot_frames::has_reply_sample(&snap.text, snap.media.len()) {
+      settled_polls = 0;
+      continue;
+    }
+    still_generating = snap.in_progress;
     if !snap.messages.is_empty() {
       last_remote_ids = snap.messages.iter().map(|m| m.id.clone()).collect();
     }
@@ -2379,7 +2393,7 @@ async fn send_and_receive_via_messaging_room(
       && (crate::protocol_muse::muse_text_asks_user_choice(&last_pushed)
         || crate::protocol_muse::muse_text_looks_like_refusal_or_error(&last_pushed));
     let media_satisfied = !await_media || !last_media.is_empty() || skip_media_wait;
-    if !snap.in_progress && has_content && media_satisfied
+    if !snap.in_progress && !text_changed && !media_changed && !count_changed && has_content && media_satisfied
       && (!await_dispatch || crate::group_orchestrator::has_complete_dispatch(&last_pushed))
     {
       settled_polls = settled_polls.saturating_add(1);
@@ -2447,7 +2461,7 @@ async fn send_and_receive_via_messaging_room(
   }
 
   if !last_pushed.trim().is_empty() || !last_media.is_empty() {
-    let complete = failures == 0 && (!await_dispatch || crate::group_orchestrator::has_complete_dispatch(&last_pushed))
+    let complete = !still_generating && settled_polls >= 2 && failures == 0 && (!await_dispatch || crate::group_orchestrator::has_complete_dispatch(&last_pushed))
       && (!await_media || !last_media.is_empty());
     let resolved_media = resolve_dot_media_items(client, proxy_url, session, last_media).await;
     return ProtocolOutcome::Ok(build_result(&receipt, &sent_msg_id, last_pushed, resolved_media, last_remote_ids, complete));
@@ -2461,6 +2475,9 @@ async fn send_and_receive_via_messaging_room(
     return ProtocolOutcome::Ok(build_result(&receipt, &sent_msg_id, last_pushed, Vec::new(), last_remote_ids, false));
   }
 
+  if failures > 0 && sent_msg_id.is_some() {
+    return ProtocolOutcome::FallbackWebView("Dot 已确认发送，但读取回复时连接中断。请检查原会话，未重复发送。".into());
+  }
   ProtocolOutcome::FallbackWebView("Dot 暂未确认回复，未自动重发。请先检查当前对话，避免重复发送。".to_string())
 }
 

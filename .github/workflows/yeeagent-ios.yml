@@ -2,7 +2,7 @@ name: YeeAgent iOS (Community)
 on:
   workflow_dispatch:
   push:
-    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0112']
+    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113']
     paths-ignore: ['**.md']
 permissions:
   contents: read
@@ -84,6 +84,12 @@ jobs:
       - run: npm ci
       - name: Build unsigned IPA
         run: bash scripts/build-ios-ipa.sh
+      - name: Run post-build settings and WebKit layout checks
+        timeout-minutes: 3
+        run: |
+          node scripts/test-ios-direct.mjs
+          swiftc -parse-as-library -target arm64-apple-macos14.0 scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit
+          /tmp/yee-layout
       - name: Check archive and produce hash
         run: |
           python3 scripts/verify-yeeagent-ipa.py src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
@@ -91,7 +97,7 @@ jobs:
           shasum -a 256 YeeAgent-ios-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: YeeAgent-0.10.12-ios-unsigned
+          name: YeeAgent-0.10.13-ios-unsigned
           path: |
             src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
             src-tauri/target/ios/SHA256SUMS.txt
