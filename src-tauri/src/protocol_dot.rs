@@ -1,3 +1,5 @@
+#[path = "dot_frames.rs"]
+mod dot_frames;
 use crate::protocol_client::{build_protocol_http_client, ProtocolOutcome, ProtocolReply, SubmissionCheckpoint};
 use crate::storage::{GroupMediaAttachment, QuotaDetail};
 use base64::Engine as _;
@@ -2096,20 +2098,13 @@ async fn send_and_receive_via_messaging_room(
     }
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::FallbackWebView(err) => {
-      let low = err.to_ascii_lowercase();
-      let definite_unsubmitted = err.contains("HTTP 4")
-        || err.contains("HTTP 5")
-        || err.contains("风控")
-        || err.contains("代理")
-        || low.contains("connect")
-        || low.contains("dns")
-        || low.contains("tls")
-        || low.contains("timeout");
-      if definite_unsubmitted || group_checkpoint.is_none() {
+      // A lost POST response does not mean the message was rejected. Only
+      // reconcile transport failures; preserve authorization and HTTP errors.
+      if !err.starts_with("请求 Dot 接口失败:") {
         return ProtocolOutcome::FallbackWebView(err);
       }
       send_fallback_err = Some(err);
-      total_limit = Duration::from_secs(15);
+      total_limit = Duration::from_secs(20);
     }
     ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
   }
@@ -2123,8 +2118,11 @@ async fn send_and_receive_via_messaging_room(
   let mut dispatch_deadline = None;
   let mut media_deadline: Option<Instant> = None;
 
-  let build_result = |text: String, media: Vec<GroupMediaAttachment>, remote_ids: Vec<String>, complete| {
+  let mut read_client: Option<reqwest::Client> = None;
+  let mut failures = 0u32;
+  let build_result = |confirmed: &Option<String>, text: String, media: Vec<GroupMediaAttachment>, remote_ids: Vec<String>, complete| {
     let mut meta = receipt.clone();
+    meta.sent_msg_id = confirmed.clone();
     meta.initial_remote_ids = remote_ids;
     DotSendResult {
       reply: ProtocolReply {
@@ -2148,7 +2146,7 @@ async fn send_and_receive_via_messaging_room(
     if Instant::now() >= deadline {
       break;
     }
-    let sleep_ms = if await_media && !last_pushed.is_empty() && last_media.is_empty() {
+    let sleep_ms = if failures > 0 { (900u64 << failures.min(3)).min(5000) } else if await_media && !last_pushed.is_empty() && last_media.is_empty() {
       1500
     } else {
       900
@@ -2160,8 +2158,9 @@ async fn send_and_receive_via_messaging_room(
     } else {
       format!("/messaging/rooms/{room_id}/messages?limit=20")
     };
-    let reply = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), backend_api_json(
-      client,
+    let read_by = deadline.min(Instant::now() + Duration::from_secs(15));
+    let reply = tokio::time::timeout_at(tokio::time::Instant::from_std(read_by), backend_api_json(
+      read_client.as_ref().unwrap_or(client),
       proxy_url,
       session,
       reqwest::Method::GET,
@@ -2175,19 +2174,35 @@ async fn send_and_receive_via_messaging_room(
         .and_then(|a| a.as_array())
         .cloned()
         .unwrap_or_default(),
-      Ok(ProtocolOutcome::NeedsAuth(m)) => return ProtocolOutcome::NeedsAuth(m),
-      Ok(ProtocolOutcome::FallbackWebView(_)) => continue,
+      // POST has already happened. NeedsAuth here would restart the whole send.
+      Ok(ProtocolOutcome::NeedsAuth(m)) => return ProtocolOutcome::FallbackWebView(m),
+      Ok(ProtocolOutcome::FallbackWebView(m)) if !m.starts_with("请求 Dot 接口失败:") &&
+          !m.contains("返回 HTTP 5") => return ProtocolOutcome::FallbackWebView(m),
       Ok(ProtocolOutcome::NeedsApproval { .. }) => unreachable!(),
-      Err(_) => break,
+      Ok(ProtocolOutcome::FallbackWebView(_)) | Err(_) => {
+        failures += 1;
+        if failures >= 5 { break; }
+        read_client = crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 15).ok();
+        continue;
+      }
     };
+    failures = 0;
+    if sent_msg_id.is_none() {
+      sent_msg_id = items.iter().find(|item| {
+        item.get("request_id").and_then(Value::as_str) == Some(req_id.as_str())
+          && is_dot_room_user(item, &receipt.dot_member_user_ids)
+      }).and_then(|item| non_empty_str(item.get("id")));
+      if sent_msg_id.is_none() { continue; }
+      if send_fallback_err.is_some() { total_limit = Duration::from_secs(if await_media {420} else {180}); }
+    }
 
-    let mut after_query = sent_msg_id.is_some();
+    let mut after_query = query_path.contains("?after=");
     poll_iter = poll_iter.wrapping_add(1);
     let force_full_poll = await_media && last_media.is_empty() && poll_iter % 10 == 0;
     if after_query && (items.is_empty() || force_full_poll) {
       if let Ok(ProtocolOutcome::Ok(v)) = tokio::time::timeout_at(
-        tokio::time::Instant::from_std(deadline), backend_api_json(
-        client,
+        tokio::time::Instant::from_std(deadline.min(Instant::now() + Duration::from_secs(12))), backend_api_json(
+        read_client.as_ref().unwrap_or(client),
         proxy_url,
         session,
         reqwest::Method::GET,
@@ -2201,20 +2216,17 @@ async fn send_and_receive_via_messaging_room(
           .and_then(|a| a.as_array())
           .cloned()
           .unwrap_or_default();
-        if !fallback_items.is_empty() || items.is_empty() {
+        if fallback_items.iter().any(|item| non_empty_str(item.get("id")) == sent_msg_id) {
           after_query = false;
           items = fallback_items;
         }
       }
     }
 
-    let snap = if group_checkpoint.is_some() {
-      extract_confirmed_room_reply(&items, &receipt, after_query)
-    } else {
-      extract_room_dot_reply(
-        &items, sent_msg_id.as_deref(), &req_id, &receipt.dot_member_user_ids, &receipt.baseline_msg_ids,
-      )
-    };
+    let snap = extract_room_dot_reply_inner(
+      &items, sent_msg_id.as_deref(), &req_id, &receipt.dot_member_user_ids, &receipt.baseline_msg_ids,
+      Some(after_query),
+    );
 
     if !snap.messages.is_empty() {
       last_remote_ids = snap.messages.iter().map(|m| m.id.clone()).collect();
@@ -2279,7 +2291,7 @@ async fn send_and_receive_via_messaging_room(
       };
       if settled_polls >= required_polls {
         let resolved_media = resolve_dot_media_items(client, proxy_url, session, last_media).await;
-        return ProtocolOutcome::Ok(build_result(last_pushed, resolved_media, last_remote_ids, true));
+        return ProtocolOutcome::Ok(build_result(&sent_msg_id, last_pushed, resolved_media, last_remote_ids, true));
       }
     } else {
       settled_polls = 0;
@@ -2331,10 +2343,10 @@ async fn send_and_receive_via_messaging_room(
   }
 
   if !last_pushed.trim().is_empty() || !last_media.is_empty() {
-    let complete = (!await_dispatch || crate::group_orchestrator::has_complete_dispatch(&last_pushed))
+    let complete = failures == 0 && (!await_dispatch || crate::group_orchestrator::has_complete_dispatch(&last_pushed))
       && (!await_media || !last_media.is_empty());
     let resolved_media = resolve_dot_media_items(client, proxy_url, session, last_media).await;
-    return ProtocolOutcome::Ok(build_result(last_pushed, resolved_media, last_remote_ids, complete));
+    return ProtocolOutcome::Ok(build_result(&sent_msg_id, last_pushed, resolved_media, last_remote_ids, complete));
   }
   if group_checkpoint.is_some() {
     if sent_msg_id.is_none() {
@@ -2342,10 +2354,10 @@ async fn send_and_receive_via_messaging_room(
         return ProtocolOutcome::FallbackWebView(err);
       }
     }
-    return ProtocolOutcome::Ok(build_result(last_pushed, Vec::new(), last_remote_ids, false));
+    return ProtocolOutcome::Ok(build_result(&sent_msg_id, last_pushed, Vec::new(), last_remote_ids, false));
   }
 
-  ProtocolOutcome::FallbackWebView("Dot 聊天房间暂未返回回复，请稍后重试".to_string())
+  ProtocolOutcome::FallbackWebView("Dot 暂未确认回复，未自动重发。请先检查当前对话，避免重复发送。".to_string())
 }
 
 fn extract_confirmed_room_reply(
@@ -4082,14 +4094,14 @@ async fn send_and_stream_via_asb(
     ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
   };
 
-  let mut buf = String::new();
+  let mut frames = dot_frames::Frames::default();
   let mut completed_items: Vec<String> = Vec::new();
   let mut current_delta = String::new();
   let started = Instant::now();
   let total_limit = Duration::from_secs(240);
   let idle_limit = Duration::from_secs(90);
-  let item_quiet_limit = Duration::from_secs(6);
-  let delta_quiet_limit = Duration::from_secs(10);
+  let item_quiet_limit = Duration::from_secs(12);
+  let delta_quiet_limit = Duration::from_secs(20);
   let mut last_text_at: Option<Instant> = None;
   let mut saw_item_text = false;
 
@@ -4106,7 +4118,7 @@ async fn send_and_stream_via_asb(
     target_turn_id.is_none() || turn_id.is_none() || turn_id == target_turn_id.as_deref()
   };
 
-  loop {
+  'stream: loop {
     let elapsed = started.elapsed();
     if elapsed >= total_limit {
       break;
@@ -4131,17 +4143,11 @@ async fn send_and_stream_via_asb(
     } else {
       idle_limit.min(total_limit - elapsed)
     };
-    let next_chunk = match tokio::time::timeout(wait_dur, attach_resp.chunk()).await {
+    let chunk = match tokio::time::timeout(wait_dur, attach_resp.chunk()).await {
       Ok(Ok(item)) => item,
-      _ => break,
+      _ => None,
     };
-    let Some(bytes) = next_chunk else {
-      break;
-    };
-    buf.push_str(&String::from_utf8_lossy(&bytes));
-    while let Some(nl) = buf.find('\n') {
-      let line = buf[..nl].to_string();
-      buf.drain(..=nl);
+    for line in frames.push(chunk.as_deref().unwrap_or_default(),chunk.is_none()) {
       if let Some(evt) = parse_attach_ndjson_line(&line) {
         match evt {
           DotAttachEvent::Delta { turn_id, delta } => {
@@ -4179,18 +4185,20 @@ async fn send_and_stream_via_asb(
             if belongs_to_turn(turn_id.as_deref()) {
               let joined = assemble_asb_turn_text(&completed_items, &current_delta);
               if let Some(err_msg) = error {
-                if group_checkpoint.is_some() || joined.trim().is_empty() {
+                if joined.trim().is_empty() || group_checkpoint.is_some() {
                   return ProtocolOutcome::FallbackWebView(err_msg);
                 }
+                return ProtocolOutcome::Ok(ok_result(joined, false));
               }
+              if joined.is_empty() { break 'stream; }
               return ProtocolOutcome::Ok(ok_result(joined, true));
             }
           }
-          DotAttachEvent::AuthError(m) if group_checkpoint.is_some() => {
-            return ProtocolOutcome::FallbackWebView(m);
-          }
-          DotAttachEvent::AuthError(m) => return ProtocolOutcome::NeedsAuth(m),
+          DotAttachEvent::AuthError(m) => return ProtocolOutcome::FallbackWebView(m),
           DotAttachEvent::Error(m) => {
+            let label = m.to_ascii_lowercase();
+            if ["connection reset", "connection closed", "stream disconnected", "unexpected eof", "连接中断"]
+              .iter().any(|term| label.contains(*term)) { break 'stream; }
             let joined = assemble_asb_turn_text(&completed_items, &current_delta);
             if joined.trim().is_empty() {
               return ProtocolOutcome::FallbackWebView(m);
@@ -4200,41 +4208,48 @@ async fn send_and_stream_via_asb(
         }
       }
     }
+    if chunk.is_none() { break; }
   }
 
   let mut accumulated = assemble_asb_turn_text(&completed_items, &current_delta);
-  if accumulated.trim().is_empty() {
-    if let ProtocolOutcome::Ok(read_val) = asb_unary_rpc(
-      &client,
-      proxy_url,
-      session,
-      "ReadThread",
-      serde_json::json!({ "threadId": thread_id, "includeTurns": true }),
-    )
-    .await
-    {
-      let msgs = parse_read_thread_messages(&read_val);
-      let after_last_user_start = msgs
-        .iter()
-        .rposition(|m| m.role == "user")
-        .map(|pos| pos + 1)
-        .unwrap_or(0);
-      let asst_parts: Vec<String> = msgs[after_last_user_start..]
-        .iter()
-        .filter(|m| m.role == "assistant" && !m.content.trim().is_empty())
-        .map(|m| m.content.trim().to_string())
-        .collect();
-      if !asst_parts.is_empty() {
-        accumulated = asst_parts.join("\n\n");
+  // Read-only recovery must match the turn returned by AddUserMessage.
+  // Never borrow the most recent answer from another conversation turn.
+  if let Some(wanted) = target_turn_id.as_deref() {
+    let until = tokio::time::Instant::now() + Duration::from_secs(12);
+    for delay in [0u64, 900, 2200] {
+      tokio::time::sleep(Duration::from_millis(delay)).await;
+      let read = tokio::time::timeout_at(until, asb_unary_rpc(
+        client, proxy_url, session, "ReadThread",
+        serde_json::json!({ "threadId": thread_id, "includeTurns": true }),
+      )).await;
+      let val = match read {
+        Ok(ProtocolOutcome::Ok(v)) => v,
+        Ok(ProtocolOutcome::FallbackWebView(m)) if m.starts_with("Dot ReadThread 请求失败") => continue,
+        _ => break,
+      };
+      let thread = val.get("thread").unwrap_or(&val);
+      let Some(turns) = thread.get("turns") else { continue };
+      let Some(turn) = turns.get("values").unwrap_or(turns).as_array()
+        .and_then(|items| dot_frames::matching_turn(items, wanted, |t| t.get("id").and_then(Value::as_str)))
+      else { continue };
+      let scoped = serde_json::json!({"turns":[turn]});
+      let recovered = parse_read_thread_messages(&scoped).into_iter()
+        .filter(|m| m.role == "assistant")
+        .map(|m| m.content).collect::<Vec<_>>().join("\n\n");
+      if recovered.trim().is_empty() { continue; }
+      if !recovered.starts_with(&accumulated) { continue; }
+      accumulated = recovered;
+      let status = turn.get("status").and_then(Value::as_str).unwrap_or_default();
+      if status.eq_ignore_ascii_case("completed") {
+        return ProtocolOutcome::Ok(ok_result(accumulated, true));
       }
+      if matches!(status, "failed" | "cancelled" | "interrupted") { break; }
     }
   }
-
   if accumulated.trim().is_empty() {
-    return ProtocolOutcome::FallbackWebView("Dot 暂未返回有效回复，建议稍后重试".to_string());
+    return ProtocolOutcome::FallbackWebView("Dot 连接中断，尚未确认本轮回复。未自动重发，请先检查对话。".to_string());
   }
-
-  ProtocolOutcome::Ok(ok_result(accumulated, true))
+  ProtocolOutcome::Ok(ok_result(accumulated, false))
 }
 
 async fn send_and_stream_with_session(
@@ -4292,27 +4307,8 @@ async fn send_and_stream_with_session(
           studio_multi_msg_grace,
         )
         .await;
-        match room_reply {
-          ProtocolOutcome::Ok(res) => return ProtocolOutcome::Ok(res),
-          ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
-          ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
-          ProtocolOutcome::FallbackWebView(err) => {
-            if let Some(ref root_tid) = selected.active_root_thread_id {
-              return send_and_stream_via_asb(
-                &client,
-                proxy_url,
-                session,
-                root_tid,
-                &canonical_url,
-                prompt,
-                progress_tx,
-                group_checkpoint,
-              )
-              .await;
-            }
-            return ProtocolOutcome::FallbackWebView(err);
-          }
-        }
+        // Never post the prompt again on a different transport after a room attempt.
+        return room_reply;
       }
 
       if let Some(ref root_tid) = selected.active_root_thread_id {

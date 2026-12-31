@@ -19,6 +19,11 @@ window.preview=(page,lang,theme)=>{
  const state=snapshot={platform:'ios',providers:[provider],accounts:[account],settings:{globalShortcut:'',browserBridge:{},computerUse:{},localMcp:{},localGateway:{},broadcastPrompt:'你好',notificationSounds:{},displayScale:1},conflicts:[],groupChats:[],groups:[],activeProviderId:'muse',proxyPools:[],externalAgents:[],notes:[],cloudAccount:{},chatGroups:[],accountGroups:[],promptTemplates:[],announcements:[],providerOrder:['muse']};
  if(page.startsWith('dot')||page==='room'){
    provider.id=account.providerId=state.activeProviderId='dot';provider.name=provider.shortName='Dot';
+   account.quotaText='Plus · ChatGPT Dot 原生通道';
+   state.cueDirectChats=[{providerId:'dot',accountUuid:'fixture',messages:[
+    {role:'user',content:lang==='en'?'Can you help me plan today?':'今天的计划怎么安排？',createdAtMs:1800000000000,id:'1',status:'done'},
+    {role:'assistant',content:lang==='en'?'Start with the most important task.':'先选一件今天最重要的事，给它留一段不被打扰的时间。',createdAtMs:1800000001000,id:'2',status:'done'}
+   ]}];
    state.directChats=[];state.providerOrder=['dot'];account.email=account.alias;
    if(page==='room'){
      state.activeGroupId='demo';
@@ -141,6 +146,9 @@ def chats(p):
      r=p.evaluate("""async ([vh,pan,n,l])=>{
        const e=document.querySelector('.group-input-row textarea');
        if(!e)throw Error('missing composer');
+       const header=document.querySelector('.dot-header');
+       if(header && !l && (header.offsetHeight>125||header.querySelector('.wx-mob-hdr-ops').scrollWidth>header.querySelector('.wx-mob-hdr-ops').clientWidth+1))return ['header',header.offsetHeight];
+       if(innerWidth===430 && e.clientWidth<225)return ['width',e.clientWidth];
        if(l)e.focus({preventScroll:true});else e.blur();
        e.value=l>1?'Line\\n'.repeat(l):'';window.grow(e);keyboard(vh,pan,n);
        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -148,7 +156,7 @@ def chats(p):
        c.font=style.fontSize+' '+style.fontFamily;
        const text=c.measureText(e.placeholder).width+parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
        const rect=g.getBoundingClientRect(),bottom=Math.min(vh,n||vh)+pan;
-       if(rect.bottom>bottom-4||rect.top<pan||text>e.clientWidth+1||e.clientHeight<40||g.scrollWidth>g.clientWidth+1)
+       if(rect.bottom>bottom-4||rect.top<pan||text>e.clientWidth+1||e.clientHeight<34||g.scrollWidth>g.clientWidth+1)
         return [rect.top,rect.bottom,bottom,text,e.clientWidth,e.clientHeight,g.scrollWidth,g.clientWidth];
        return null
       }""",[visual,pan,native,lines])

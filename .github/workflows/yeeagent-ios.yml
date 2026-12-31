@@ -2,7 +2,7 @@ name: YeeAgent iOS (Community)
 on:
   workflow_dispatch:
   push:
-    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0108']
+    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0109']
     paths-ignore: ['**.md']
 permissions:
   contents: read
@@ -47,6 +47,9 @@ jobs:
       - name: Test profile safety and actual WebKit storage
         timeout-minutes: 8
         run: |
+          printf '#[path="%s/src-tauri/src/dot_frames.rs"] mod frames;\n' "$PWD" >/tmp/dot_frames_test.rs
+          rustc --edition 2021 --test /tmp/dot_frames_test.rs -o /tmp/yee-dot-test
+          /tmp/yee-dot-test
           node scripts/profile-test/muse-identity-tests.mjs
           node scripts/profile-test/v0101-regressions.mjs
           swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests

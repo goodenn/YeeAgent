@@ -4019,6 +4019,7 @@ impl SessionManager {
       });
 
       let mut cue_meta: Option<(Option<String>, Option<String>, Option<String>)> = None;
+      let mut dot_incomplete = false;
       let mut dot_followup_meta: Option<crate::protocol_dot::DotFollowupMeta> = None;
       let mut effective_key = key.clone();
       let mut effective_proxy_url = proxy_url.clone();
@@ -4313,6 +4314,7 @@ impl SessionManager {
             .await
             {
               crate::protocol_client::ProtocolOutcome::Ok(res) => {
+                dot_incomplete = !res.complete;
                 dot_followup_meta = res.followup_meta;
                 crate::protocol_client::ProtocolOutcome::Ok(res.reply)
               }
@@ -4399,6 +4401,16 @@ impl SessionManager {
       let _ = fwd_handle.await;
 
       match outcome_opt.unwrap() {
+        crate::protocol_client::ProtocolOutcome::Ok(reply) if dot_incomplete => {
+          // Preserve partial text without executing actions from an unfinished reply.
+          mgr.update_direct_reply(
+            &app_handle, &key.provider_id, &key.uuid, &assistant_msg_id,
+            GroupReplyStatus::Error, Some(reply.text),
+            Some(Some("Dot 回复可能不完整，已保留收到的内容。请先检查对话，避免重复发送。".to_string())),
+            if reply.media.is_empty() { None } else { Some(reply.media) },
+            reply.thread_url, Some(None), true,
+          ).await;
+        }
         crate::protocol_client::ProtocolOutcome::Ok(mut reply) => {
           let (clean_text, cached_media) = mgr
             .process_reply_text_and_media(

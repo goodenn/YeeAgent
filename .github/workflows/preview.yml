@@ -1,13 +1,13 @@
 name: iOS layout preview
 on:
   push:
-    branches: ['yeeagent-preview-0108*']
+    branches: ['yeeagent-preview-0109*']
 permissions:
   contents: read
 jobs:
   preview:
-    runs-on: macos-15
-    timeout-minutes: 16
+    runs-on: macos-15-intel
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:

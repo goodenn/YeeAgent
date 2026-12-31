@@ -37,7 +37,7 @@ class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
     web.evaluateJavaScript("installKeyboard();window.pages") { result,error in
       guard let pages = result as? [String] else { self.save(String(describing:error),"error");return }
       self.tasks = pages + ["dot-focus","room-focus","add-focus"]
-      self.step()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.step() }
     }
   }
   func step() {
@@ -45,7 +45,7 @@ class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
     let task = tasks[index]
     let page = task.replacingOccurrences(of:"-focus",with:"")
     let key = task.replacingOccurrences(of:":",with:"-")
-    var js = "preview('\(page)','zh-CN','light');"
+    var js = "preview('\(page)','zh-CN','light'); document.querySelectorAll('img[src^=\"/logos/\"]').forEach(el=>el.src=el.getAttribute('src').slice(1));"
     if task.hasSuffix("-focus") { js += "document.querySelector('.group-input-row textarea,.ios-account-fields input').focus();"}
     web.evaluateJavaScript(js) { _,err in
       if let e = err { self.save(e.localizedDescription,key+".err") }
