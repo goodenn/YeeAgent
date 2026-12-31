@@ -21474,3 +21474,58 @@ html[data-theme="dark"] .pool-warn-hint {
 /* Keep backdrop taps clickable even on WebKit's non-interactive elements. */
 .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) {cursor:pointer}
 .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card {cursor:auto}
+
+/* A mobile composer has one text line at rest. Grow only for actual drafts. */
+.wx-mobile .group-input-row {min-width:0;gap:6px}
+.wx-mobile .group-input-row .composer-input-box {min-height:44px;border-radius:16px}
+.wx-mobile .group-input-row .composer-input-box .group-chat-input {
+  min-width:0;min-height:42px;height:42px;line-height:22px;font-size:16px;
+  padding:10px 9px;margin:0;flex:none;display:block;outline:none;
+}
+.wx-mobile .composer-input-box:focus-within {border-color:var(--yee-ink);box-shadow:none}
+.wx-mobile .group-input-row :is(.direct-attach-btn,.group-send-btn) {
+  min-height:44px;height:44px;border-radius:10px;white-space:nowrap;
+}
+.wx-mobile .group-input-row .direct-attach-btn {width:44px;min-width:44px;padding:0}
+.wx-mobile .group-input-row .group-send-btn {padding:0 10px}
+.wx-mobile .wx-mob-hdr-ops > button, .wx-mobile .wx-mob-hdr-ops .wx-hdr-btn {
+  min-height:36px;height:36px;min-width:36px;border-radius:9px;padding-block:0;
+}
+.wx-mobile .cue-direct-title-col,.wx-mobile .cue-direct-title-row {min-width:0;max-width:100%}
+.wx-mobile .cue-direct-title-row .cue-direct-name {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wx-mobile .cue-direct-sub {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+@media(max-width:389px) {
+  .wx-mobile .group-input-row {gap:4px}
+  .wx-mobile .group-input-row .direct-attach-btn {min-width:36px;width:36px}
+  .wx-mobile .group-input-row .group-send-btn {padding:0 6px}
+  .wx-mobile .group-input-row .composer-input-box .group-chat-input {padding-inline:5px}
+}
+:root.ios-kb-open .wx-mobile, :root.ios-kb-open .wx-mobile .inline-modal.direct-fullscreen-overlay {
+  min-height:0;max-height:var(--ios-vv-height);box-sizing:border-box;
+}
+:root.ios-kb-open .wx-mobile .group-messages {min-height:0}
+:root.ios-kb-open .wx-mobile .group-composer {
+  flex:none;max-height:calc(var(--ios-vv-height) - 145px);padding-bottom:10px;
+}
+:root.ios-kb-open .wx-mobile .group-composer:has(.composer-attach-tray,.group-edit-banner,.group-quote-bar) {overflow-y:auto}
+:root.ios-kb-short .wx-mobile .group-composer {max-height:calc(var(--ios-vv-height) - 54px);overflow-y:auto}
+:root.ios-kb-short .wx-mobile .group-chat-header {display:none}
+:root.ios-kb-short .wx-mobile .group-input-row .composer-input-box .group-chat-input {max-height:64px}
+.wx-mobile .wx-mob-chat-header .wx-mob-hdr-ops > .btn {height:36px;min-height:36px;border-radius:9px}
+.wx-mobile .cue-stage-modal > * {max-width:100%;min-width:0;flex-shrink:0}
+.wx-mobile .cue-stage-heading {flex-wrap:wrap;justify-content:center}
+.wx-mobile .cue-stage-heading .placeholder-title, .wx-mobile .cue-stage-modal code {
+  min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;
+}
+.wx-mobile .cue-stage-modal .cue-stage-actions .btn {max-width:100%;white-space:normal;line-height:1.3;height:auto}
+.wx-mobile .cue-stage-modal[data-dot-uuid] .cue-stage-actions .btn {width:100%;min-height:44px}
+/* Keep the completion popover outside the scrollable draft and attachment tray. */
+:root.ios-kb-open .wx-mobile .group-composer:has(.group-mention-menu:not([hidden])) {overflow:visible}
+:root.ios-kb-open .wx-mobile .group-composer .group-mention-menu {
+  max-height:clamp(52px,calc(var(--ios-vv-height) - 300px),210px);
+  right:12px;left:12px;
+}
+:root.ios-kb-open .wx-mobile .group-composer > :is(.group-input-row,.group-input-wrap,.group-edit-banner) {flex-shrink:0}
+:root.ios-kb-open .wx-mobile .group-composer .composer-attach-tray {max-height:64px;overflow:auto}
+:root.ios-kb-short .wx-mobile .group-composer .composer-attach-tray {max-height:36px}
+.wx-mobile .mobile-search-bar .mobile-search-input {height:100%;font-size:16px;padding:0}

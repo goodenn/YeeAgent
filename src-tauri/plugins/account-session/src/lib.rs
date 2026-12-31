@@ -678,3 +678,12 @@ pub async fn download_and_install_apk(
     .await
     .map_err(|e| e.to_string())
 }
+
+#[cfg(target_os = "ios")]
+pub async fn dot_sheet(app: &AppHandle, url: &str, present: bool) -> Result<(), String> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge.0.run_mobile_plugin_async::<serde_json::Value>(
+    if present { "presentDotSheet" } else { "dismissDotSheet" },
+    serde_json::json!({ "url": url }),
+  ).await.map(|_| ()).map_err(|e| e.to_string())
+}

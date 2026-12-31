@@ -2776,6 +2776,7 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
     raw_uuid: &str,
+    _external: bool,
   ) -> Result<ManagerSnapshot, String> {
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
     let proxy_url = {
@@ -2839,6 +2840,7 @@ impl SessionManager {
     };
     self.emit_snapshot(app, &snap);
 
+    let sheet_url = auth_url.clone();
     let mgr_task = Arc::clone(self);
     let app_task = app.clone();
     let uuid_task = uuid.clone();
@@ -2860,7 +2862,7 @@ impl SessionManager {
               }
             }
             let mut locked = mgr_task.inner.lock().await;
-            if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
+            if locked.dot_oauth_authorize_url.as_ref() == Some(&sheet_url) {
               locked.dot_browser_waiting_uuid = None;
               locked.dot_oauth_authorize_url = None;
               locked.notice = Some("OpenAI 浏览器授权等待超时（10 分钟），可重新点击登录".to_string());
@@ -2876,7 +2878,7 @@ impl SessionManager {
           break;
         };
         let mut buf = [0u8; 8192];
-        let Ok(n) = stream.read(&mut buf).await else {
+        let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_secs(4), stream.read(&mut buf)).await else {
           continue;
         };
         if n == 0 {
@@ -2911,7 +2913,7 @@ impl SessionManager {
           }
         }
 
-        if let Some(err_msg) = err_opt {
+        if let Some(err_msg) = err_opt.filter(|_| state_opt.as_deref() == Some(expected_state.as_str())) {
           let html = Self::format_dot_oauth_callback_html(
             false,
             "OpenAI 授权未完成",
@@ -2925,7 +2927,7 @@ impl SessionManager {
           let _ = stream.write_all(resp.as_bytes()).await;
           let _ = stream.shutdown().await;
           let mut locked = mgr_task.inner.lock().await;
-          if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
+          if locked.dot_oauth_authorize_url.as_ref() == Some(&sheet_url) {
             locked.dot_browser_waiting_uuid = None;
             locked.dot_oauth_authorize_url = None;
             locked.notice = Some(format!("OpenAI 授权失败: {err_msg}"));
@@ -2976,9 +2978,10 @@ impl SessionManager {
             let _ = stream.shutdown().await;
             {
               let mut guard = mgr_task.dot_oauth_pending.lock().unwrap();
-              if guard.as_ref().is_some_and(|p| p.uuid == uuid_task && p.state == expected_state) {
-                *guard = None;
+              if !guard.as_ref().is_some_and(|p| p.uuid == uuid_task && p.state == expected_state) {
+                break;
               }
+              *guard = None;
             }
             let _ = mgr_task
               .apply_dot_oauth_credentials(
@@ -3004,7 +3007,7 @@ impl SessionManager {
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.shutdown().await;
             let mut locked = mgr_task.inner.lock().await;
-            if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
+            if locked.dot_oauth_authorize_url.as_ref() == Some(&sheet_url) {
               locked.dot_browser_waiting_uuid = None;
               locked.dot_oauth_authorize_url = None;
               locked.notice = Some(err);
@@ -3016,6 +3019,8 @@ impl SessionManager {
           }
         }
       }
+      #[cfg(target_os = "ios")]
+      let _ = platform::mobile::dot_sheet(&app_task, &sheet_url, false).await;
     });
 
     #[cfg(desktop)]
@@ -3025,7 +3030,31 @@ impl SessionManager {
         .await
         .map_err(|e| format!("拉起系统浏览器失败: {e}"))??;
     }
-    #[cfg(mobile)]
+    #[cfg(target_os = "ios")]
+    let presentation = if _external {
+      platform::mobile::open_external_url(app, &auth_url).await
+    } else {
+      platform::mobile::dot_sheet(app, &auth_url, true).await
+    };
+    #[cfg(target_os = "ios")]
+    if let Err(err) = presentation {
+      let mut locked = self.inner.lock().await;
+      if locked.dot_oauth_authorize_url.as_ref() == Some(&auth_url) {
+        {
+          let mut guard = self.dot_oauth_pending.lock().unwrap();
+          if guard.as_ref().is_some_and(|p| p.state == oauth_state) {
+            if let Some(tx) = guard.take().and_then(|p| p.cancel_tx) { let _ = tx.send(()); }
+          }
+        }
+        locked.dot_browser_waiting_uuid = None;
+        locked.dot_oauth_authorize_url = None;
+        let s = Self::snapshot_from_locked(&locked);
+        drop(locked);
+        self.emit_snapshot(app, &s);
+        return Err(err);
+      }
+    }
+    #[cfg(target_os = "android")]
     {
       if let Err(err) = platform::mobile::open_external_url(app, &auth_url).await {
         return Err(err);

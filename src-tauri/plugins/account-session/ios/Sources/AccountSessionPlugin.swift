@@ -330,6 +330,7 @@ public class AccountSessionPlugin: Plugin {
   private weak var hostWebView: WKWebView?
   private weak var hostWebViewSuperview: UIView?
   private var hostWebViewConstraints: [NSLayoutConstraint] = []
+  private var keyboardObservers: [NSObjectProtocol] = []
   private var orientationObserver: NSObjectProtocol?
   private var activeObserver: NSObjectProtocol?
   private var pathMonitor: NWPathMonitor?
@@ -384,6 +385,7 @@ public class AccountSessionPlugin: Plugin {
   }
 
   deinit {
+    for observer in keyboardObservers { NotificationCenter.default.removeObserver(observer) }
     if let observer = orientationObserver {
       NotificationCenter.default.removeObserver(observer)
     }
@@ -499,6 +501,27 @@ public class AccountSessionPlugin: Plugin {
     let setup = { [weak self, weak webview] in
       guard let self = self, let webview = webview else { return }
       self.hostWebView = webview
+      if self.keyboardObservers.isEmpty {
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+          let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+            guard let host = self?.hostWebView, let window = host.window,
+                  host.bounds.width > 0 else { return }
+            var ratio: CGFloat = 0
+            if note.name != UIResponder.keyboardWillHideNotification,
+               let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+              let frame = window.screen.coordinateSpace.convert(end, to: host)
+              let covered = host.bounds.intersection(frame)
+              // Ignore floating iPad keyboards and accessory-only hardware keyboards.
+              if !covered.isNull, covered.width >= host.bounds.width * 0.9,
+                 covered.maxY >= host.bounds.maxY - 1, covered.height > 64 {
+                ratio = max(0, covered.minY - host.bounds.minY) / host.bounds.width
+              }
+            }
+            host.evaluateJavaScript("window.dispatchEvent(new CustomEvent('yee-keyboard',{detail: \(ratio)}))", completionHandler: nil)
+          }
+          self.keyboardObservers.append(observer)
+        }
+      }
       self.applyHostWebViewLayout(webview, notifyResize: false)
 
       if self.orientationObserver == nil {
@@ -1213,6 +1236,63 @@ public class AccountSessionPlugin: Plugin {
     } catch {
       invoke.reject(AccountSessionLanguage.text("无效的外部链接参数", "Invalid external URL arguments"))
     }
+  }
+
+  // The existing loopback listener, not a custom URL scheme, completes Dot.
+  private var dotSheet: ASWebAuthenticationSession?
+  private var dotAnchor: IosWebAuthPresentationAnchor?
+  private var dotRequest: Invoke?
+  private var dotURL: String?
+
+  private func closeDotSheet(_ url: String, cancelled: Bool) {
+    guard dotURL == url else { return }
+    let sheet = dotSheet
+    let request = dotRequest
+    dotURL = nil
+    dotSheet = nil
+    dotAnchor = nil
+    dotRequest = nil
+    if cancelled {
+      request?.reject(AccountSessionLanguage.text("系统授权已关闭", "Sign-in sheet closed"))
+    } else {
+      sheet?.cancel()
+      request?.resolve()
+    }
+  }
+
+  @objc public func presentDotSheet(_ invoke: Invoke) {
+    do {
+      let raw = try invoke.parseArgs(OpenExternalUrlArgs.self).url
+      guard let url = URL(string: raw), url.scheme == "https", url.host == "auth.openai.com",
+            url.path == "/oauth/authorize" else { invoke.reject("Invalid authorization URL"); return }
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self, let window = self.hostWebView?.window, self.activeAuthSession == nil else {
+          invoke.reject("Sign-in window unavailable"); return
+        }
+        if let old = self.dotURL { self.closeDotSheet(old, cancelled: false) }
+        let anchor = IosWebAuthPresentationAnchor(window: window)
+        let sheet = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { [weak self] _, _ in
+          DispatchQueue.main.async { self?.closeDotSheet(raw, cancelled: true) }
+        }
+        sheet.presentationContextProvider = anchor
+        sheet.prefersEphemeralWebBrowserSession = true
+        self.dotURL = raw
+        self.dotRequest = invoke
+        self.dotSheet = sheet
+        self.dotAnchor = anchor
+        if !sheet.start() { self.closeDotSheet(raw, cancelled: true) }
+      }
+    } catch { invoke.reject("Invalid sign-in request") }
+  }
+
+  @objc public func dismissDotSheet(_ invoke: Invoke) {
+    do {
+      let raw = try invoke.parseArgs(OpenExternalUrlArgs.self).url
+      DispatchQueue.main.async { [weak self] in
+        self?.closeDotSheet(raw, cancelled: false)
+        invoke.resolve()
+      }
+    } catch { invoke.reject("Invalid sign-in request") }
   }
 
   private var activeAuthSession: ASWebAuthenticationSession?

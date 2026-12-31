@@ -1,0 +1,66 @@
+import UIKit
+import WebKit
+
+@main
+class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
+  var window: UIWindow?
+  let web = WKWebView()
+  let output = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+  var index = 0
+  var tasks: [String] = []
+  var keyboardY: CGFloat = 0
+  func save(_ s: String, _ name: String) {
+    try? s.write(to: output.appendingPathComponent(name), atomically: true, encoding: .utf8)
+  }
+  func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+    let w = UIWindow(frame: UIScreen.main.bounds)
+    window = w
+    let controller = UIViewController()
+    controller.view = web
+    web.scrollView.contentInsetAdjustmentBehavior = .never
+    w.rootViewController = controller
+    w.makeKeyAndVisible()
+    web.navigationDelegate = self
+    NotificationCenter.default.addObserver(self, selector: #selector(change(_:)), name: UIResponder.keyboardDidChangeFrameNotification, object:nil)
+    let url = Bundle.main.url(forResource:"index",withExtension:"html")!
+    web.loadFileURL(url, allowingReadAccessTo:url.deletingLastPathComponent())
+    return true
+  }
+  @objc func change(_ n: Notification) {
+    guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {return}
+    let frame = UIScreen.main.coordinateSpace.convert(end, to:web)
+    keyboardY = min(web.bounds.height,frame.minY)
+    let ratio = frame.height > 64 && keyboardY < web.bounds.height ? keyboardY/web.bounds.width : 0
+    web.evaluateJavaScript("window.dispatchEvent(new CustomEvent('yee-keyboard',{detail: \(ratio)}))")
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    web.evaluateJavaScript("installKeyboard();window.pages") { result,error in
+      guard let pages = result as? [String] else { self.save(String(describing:error),"error");return }
+      self.tasks = pages + ["dot-focus","room-focus","add-focus"]
+      self.step()
+    }
+  }
+  func step() {
+    if index >= tasks.count {save("complete","done");return}
+    let task = tasks[index]
+    let page = task.replacingOccurrences(of:"-focus",with:"")
+    let key = task.replacingOccurrences(of:":",with:"-")
+    var js = "preview('\(page)','zh-CN','light');"
+    if task.hasSuffix("-focus") { js += "document.querySelector('.group-input-row textarea,.ios-account-fields input').focus();"}
+    web.evaluateJavaScript(js) { _,err in
+      if let e = err { self.save(e.localizedDescription,key+".err") }
+      DispatchQueue.main.asyncAfter(deadline:.now() + (task.hasSuffix("-focus") ? 1.3 : 0.32)) {
+        self.web.evaluateJavaScript("""
+        JSON.stringify([innerWidth,innerHeight,visualViewport.height,visualViewport.offsetTop,document.activeElement.id,...Array.from(document.querySelectorAll('.group-input-row, .group-input-row textarea, .group-send-btn, .ios-account-fields input:first-child')).map(el=>[el.className,el.getBoundingClientRect().top,el.getBoundingClientRect().bottom])])
+        """) { data,_ in
+          self.save("keyboard=\(self.keyboardY) "+(data as? String ?? ""),key+".txt")
+          self.web.takeSnapshot(with:nil) { image,_ in
+            try? image?.pngData()?.write(to:self.output.appendingPathComponent(key+".png"))
+            self.index += 1
+            self.step()
+          }
+        }
+      }
+    }
+  }
+}
