@@ -421,6 +421,7 @@ final class AccountSessionCoordinator {
   func emitIdentityDetected(
     spec: MobileAccountSessionSpec,
     identity: String,
+    displayHint: String?,
     avatarUrl: String?,
     quotaText: String?,
     quotaPercent: Int?,
@@ -434,6 +435,7 @@ final class AccountSessionCoordinator {
       "viewInstanceId": spec.viewInstanceId,
       "identity": identity,
     ]
+    if let displayHint { payload["displayHint"] = displayHint }
     if let avatarUrl = avatarUrl, !avatarUrl.isEmpty { payload["avatarUrl"] = avatarUrl }
     if let quotaText = quotaText, !quotaText.isEmpty { payload["quotaText"] = quotaText }
     if let quotaPercent = quotaPercent { payload["quotaPercent"] = quotaPercent }
@@ -530,6 +532,17 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var securityPaused = false
   private var confirmedEmail: String?
   private var detectedDisplayAlias: String?
+  private var loginHint: (email: String, time: TimeInterval)?
+  private var profileHint: String?
+  private static let hintWorld = WKContentWorld.world(name: "YeeAgent.MuseLabel")
+
+  private func installLoginLabel(_ controller: WKUserContentController) {
+    guard currentSpec.providerId == "muse", currentSpec.autoAlias else { return }
+    controller.removeScriptMessageHandler(forName: "museLabel", contentWorld: Self.hintWorld)
+    controller.add(WeakScriptMessageProxy(self), contentWorld: Self.hintWorld, name: "museLabel")
+    controller.addUserScript(WKUserScript(source: Self.loginLabelScript, injectionTime: .atDocumentStart,
+      forMainFrameOnly: true, in: Self.hintWorld))
+  }
 
   func isActiveProfileView(_ webView: WKWebView) -> Bool { ownsView(webView) && !securityPaused }
 
@@ -802,6 +815,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       timer?.invalidate()
       wv?.configuration.userContentController.removeScriptMessageHandler(forName: "diehaoDesktop")
       wv?.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
+      wv?.configuration.userContentController.removeScriptMessageHandler(forName: "museLabel", contentWorld: Self.hintWorld)
       for entry in pendingDownloads {
         if #available(iOS 14.5, *), let wk = entry.download as? WKDownload {
           wk.delegate = nil
@@ -978,6 +992,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     confirmedEmail = ProfileSafety.normalizedEmail(spec.expectedEmail)
     AccountSessionCoordinator.shared.emitProfileCheck(spec, paused: securityPaused)
     detectedDisplayAlias = nil
+    profileHint = nil
+    loginHint = nil
     committedSent = false
     consecutiveLoggedOutCount = 0
     staleResetDone = false
@@ -994,6 +1010,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     probeTimer?.invalidate()
     mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "diehaoDesktop")
     mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
+    mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "museLabel", contentWorld: Self.hintWorld)
     mainWebView?.stopLoading()
     mainWebView?.navigationDelegate = nil
     mainWebView?.uiDelegate = nil
@@ -1051,6 +1068,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     } else {
       config.preferences.javaScriptEnabled = true
     }
+    installLoginLabel(config.userContentController)
     config.userContentController.add(WeakScriptMessageProxy(self), name: "diehaoDesktop")
     config.userContentController.add(WeakScriptMessageProxy(self), name: "maamDownload")
     config.userContentController.addUserScript(
@@ -1156,6 +1174,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     mainWebView?.uiDelegate = nil
     mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "diehaoDesktop")
     mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
+    mainWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "museLabel", contentWorld: Self.hintWorld)
     mainWebView?.removeFromSuperview()
     mainWebView = nil
     if presentingViewController != nil {
@@ -1238,6 +1257,15 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     guard ownsView(message.webView), !securityPaused else { return }
+    if message.name == "museLabel" {
+      let origin = message.frameInfo.securityOrigin
+      guard currentSpec.providerId == "muse", currentSpec.autoAlias, confirmedEmail == nil,
+            message.frameInfo.isMainFrame, origin.protocol == "https",
+            ["muse.ai", "www.muse.ai", "auth.meta.com", "accountscenter.meta.com", "www.meta.com", "meta.com"].contains(origin.host),
+            let email = ProfileSafety.normalizedEmail(message.body as? String) else { return }
+      loginHint = (email, ProcessInfo.processInfo.systemUptime)
+      return
+    }
     if message.name == "maamDownload" {
       handleJsDownloadMessage(message.body, webView: message.webView)
       return
@@ -1389,6 +1417,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if let popup = popupWebView,
        popup.configuration.userContentController !== mainWebView?.configuration.userContentController {
       popup.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
+      popup.configuration.userContentController.removeScriptMessageHandler(forName: "museLabel", contentWorld: Self.hintWorld)
     }
     popupWebView?.stopLoading()
     popupWebView?.removeFromSuperview()
@@ -2037,6 +2066,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let sharesMainContentController =
       mainWebView?.configuration.userContentController === configuration.userContentController
     if !sharesMainContentController {
+      installLoginLabel(configuration.userContentController)
       configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
       configuration.userContentController.add(WeakScriptMessageProxy(self), name: "maamDownload")
       configuration.userContentController.addUserScript(
@@ -2131,9 +2161,22 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           AccountSessionCoordinator.shared.resumeProfile(spec.uuid)
           AccountSessionCoordinator.shared.emitProfileCheck(spec, paused: false)
         }
-        let resolvedId = ProfileSafety.normalizedEmail(dict["verifiedEmail"] as? String) ?? (spec.providerId == "muse" || email.contains("@") ? "" : email)
+        let verified = ProfileSafety.normalizedEmail(dict["verifiedEmail"] as? String)
+        let resolvedId = verified ?? (spec.providerId == "muse" || email.contains("@") ? "" : email)
+        if spec.providerId == "muse", spec.autoAlias, self.confirmedEmail == nil {
+          if let visible = ProfileSafety.normalizedEmail(dict["displayHint"] as? String) {
+            self.profileHint = visible
+          } else if let hint = self.loginHint, ProcessInfo.processInfo.systemUptime - hint.time < 300 {
+            self.profileHint = hint.email
+          }
+          self.loginHint = nil
+        } else {
+          self.profileHint = nil
+          self.loginHint = nil
+        }
         if spec.autoAlias {
-          self.detectedDisplayAlias = resolvedId.isEmpty ? (spec.alias == "待登录账号" ? AccountSessionLanguage.text("已登录账号", "Signed-in account") : spec.alias) : resolvedId
+          let label = spec.providerId == "muse" ? (self.confirmedEmail ?? self.profileHint.map { "≈ " + $0 } ?? "") : resolvedId
+          self.detectedDisplayAlias = label.isEmpty ? (spec.alias == "待登录账号" ? AccountSessionLanguage.text("已登录账号", "Signed-in account") : spec.alias) : label
           self.titleLabel.text = AccountSessionLanguage.localizeTitle("\(spec.providerName) · \(self.detectedDisplayAlias ?? spec.alias)")
         }
         let avatar = dict["avatar"] as? String
@@ -2148,6 +2191,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         AccountSessionCoordinator.shared.emitIdentityDetected(
           spec: spec,
           identity: resolvedId,
+          displayHint: self.profileHint,
           avatarUrl: avatar,
           quotaText: quotaText,
           quotaPercent: quotaPct,
@@ -2157,7 +2201,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         self.consecutiveLoggedOutCount += 1
         if self.consecutiveLoggedOutCount >= 2 {
           AccountSessionCoordinator.shared.emitSessionLoggedOut(spec: spec)
+          if self.hasConfirmedAuth { self.loginHint = nil }
           self.hasConfirmedAuth = false
+          self.profileHint = nil
+          self.detectedDisplayAlias = nil
+          if spec.autoAlias { self.titleLabel.text = spec.providerName }
         }
       }
     }
@@ -2182,6 +2230,30 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     return cfg
   }
 
+  // Only a deliberate login action, never arbitrary typing. This isolated
+  // world can propose a label, but cannot confirm identity or authentication.
+  private static let loginLabelScript = #"""
+(() => {
+  if (location.protocol !== 'https:' || !['muse.ai','www.muse.ai','auth.meta.com','accountscenter.meta.com','www.meta.com','meta.com'].includes(location.hostname)) return;
+  const submit = event => {
+    if (!event.isTrusted) return;
+    const button = event.type === 'click' ? event.target.closest('button,[role="button"]') : null;
+    if (event.type === 'click' && (!button || !/^(continue|next|log in|sign in|send code|继续|下一步|登录|发送验证码)$/i.test(button.innerText.trim()))) return;
+    const form = button ? button.closest('form,[role="dialog"],main,[role="main"]') : event.target;
+    if (!form || form.querySelector('textarea,[contenteditable="true"]')) return;
+    if (!/^(?:\/[^/]+)?\/(?:login|signin|auth|oauth|signup)(?:\/|$)/i.test(location.pathname) &&
+        !/log in|sign in|登录|验证码|verification code|continue with email|使用邮箱继续/i.test(form.innerText)) return;
+    const fields = Array.from(form.querySelectorAll('input[type="email"],input[autocomplete="username"],input[autocomplete="email"],input[name="email"],input[inputmode="email"]'))
+      .filter(el => !el.disabled && !el.readOnly && ['text','email'].includes(el.type) && el.getBoundingClientRect().width > 20);
+    if (fields.length !== 1) return;
+    const email = fields[0].value.trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) window.webkit.messageHandlers.museLabel.postMessage(email);
+  };
+  document.addEventListener('submit',submit,true);
+  document.addEventListener('click',submit,true);
+})();
+"""#
+
   private static let hookInitScript = #"""
 (() => {
   try {
@@ -2197,6 +2269,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       authCheck.status = 'invalid';
       authCheck.checkedAt = Date.now();
       window.__yeeagentVerifiedEmail = "";
+      window.__yeeViewerLabel = "";
+      bootRead = true;
       window.__maamQuota = null;
       window.__maamQuotaDetail = null;
       try {
@@ -2209,20 +2283,93 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const readMuseIdentity = (payload) => {
       if (!payload || typeof payload !== 'object') return '';
       const roots = [payload, payload.user, payload.account, payload.profile, payload.viewer,
-        payload.data, payload.data?.user, payload.data?.account, payload.data?.profile, payload.data?.viewer];
+        payload.data, payload.data?.user, payload.data?.account, payload.data?.profile, payload.data?.viewer, payload.me, payload.currentUser, payload.current_user,
+        payload.data?.me, payload.data?.currentUser, payload.data?.current_user,
+        payload.session?.user, payload.data?.session?.user, payload.viewer?.account, payload.data?.viewer?.account,
+        payload.viewer?.profile, payload.data?.viewer?.profile, payload.user?.profile, payload.data?.user?.profile];
       const candidates = new Set();
       for (const node of roots) {
         if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
-        for (const key of ['email', 'userEmail', 'user_email', 'primaryEmail', 'primary_email']) {
+        for (const key of ['email', 'userEmail', 'user_email', 'primaryEmail', 'primary_email',
+          'emailAddress', 'email_address', 'login_email', 'loginEmail', 'account_email', 'accountEmail',
+          'verified_email', 'verifiedEmail']) {
           const value = node[key];
           if (typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) candidates.add(value.trim().toLowerCase());
         }
       }
       return candidates.size === 1 ? [...candidates][0] : '';
     };
+    // Only inspect structured current-user records. No text search in RSC, messages or user content.
+    const viewerLabel = payload => {
+      const labels = new Set();
+      for (const root of [payload, payload?.data, payload?.props?.pageProps, payload?.settings, payload?.session]) {
+        if (!root || typeof root !== 'object') continue;
+        for (const item of [root.viewer, root.currentUser, root.current_user, root.currentAccount, root.session?.user]) {
+          if (!item || typeof item !== 'object') continue;
+          const email = readMuseIdentity({user:item}) || readMuseIdentity({email:item.contact_email ?? item.contactEmail});
+          if (email) labels.add(email);
+        }
+      }
+      return labels.size === 1 ? [...labels][0] : '';
+    };
+    const readViewerRows = text => {
+      const labels = new Set();
+      if (typeof text !== 'string' || text.length > 400000) return '';
+      for (const line of text.split('\n',300)) {
+        if (!/^(?:[0-9a-f]+:)?\{/.test(line)) continue;
+        try {
+          const label = viewerLabel(JSON.parse(line.replace(/^[0-9a-f]+:/,'')));
+          if (label) labels.add(label);
+        } catch {}
+      }
+      return labels.size === 1 ? [...labels][0] : '';
+    };
+    let bootRead = false;
+    window.__yeeMuseLabel = () => {
+      if (authCheck.status !== 'ok' || window.__yeeagentRestricted) return '';
+      const labels = new Set();
+      if (!bootRead) {
+        bootRead = true;
+        const data = document.getElementById?.('__NEXT_DATA__');
+        if (data?.type === 'application/json') labels.add(readViewerRows(data.textContent));
+        const flight = window.__next_f;
+        if (Array.isArray(flight)) {
+          let text = '';
+          for (const row of flight.slice(0,100)) {
+            if (row?.[0] === 1 && typeof row[1] === 'string') text += row[1];
+            if (text.length > 400000) break;
+          }
+          labels.add(readViewerRows(text));
+        }
+        labels.delete('');
+        if (labels.size === 1) window.__yeeViewerLabel = [...labels][0];
+        labels.clear();
+      }
+      // Only visible, read-only account controls, never text in the chat timeline.
+      for (const el of document.querySelectorAll('[data-testid="account-email"],[data-testid="user-email"],[data-testid="profile-email"],[role="menu"] [data-testid="account-header"]')) {
+        if (!el.getBoundingClientRect().width || el.closest('article,[role="log"],[contenteditable="true"],[data-message-id]')) continue;
+        const value = readMuseIdentity({email:el.value || el.innerText});
+        if (value) labels.add(value);
+      }
+      for (const panel of document.querySelectorAll('[role="dialog"],[role="menu"],[data-testid="account-menu"]')) {
+        if (!panel.getBoundingClientRect().width || panel.querySelector('article,[role="log"],[contenteditable="true"],[data-message-id],textarea')) continue;
+        const lines = (panel.innerText || '').split('\n').map(x => x.trim()).filter(Boolean);
+        if (!lines.some(x => /^(?:my account|account settings|personal details|manage account|我的账号|我的账户|账号设置|账户设置|个人资料|个人信息|管理账户|管理账号|sign out|log out|退出登录|登出)$/i.test(x))) continue;
+        if (lines.some(x => /invite|share with|members|switch account|邀请|成员|切换账[号户]|切换账号/i.test(x))) continue;
+        for (const line of lines) {
+          const email = readMuseIdentity({email:line});
+          if (email) labels.add(email);
+        }
+      }
+      return labels.size === 1 ? [...labels][0] : labels.size ? '' : window.__yeeViewerLabel || '';
+    };
     const acceptMuseIdentity = (payload) => {
       const value = readMuseIdentity(payload);
       if (value) window.__yeeagentVerifiedEmail = value;
+      else if (isMuse) {
+        const hint = viewerLabel(payload) || readMuseIdentity({email:payload.user?.contact_email ?? payload.contact_email});
+        if (hint) window.__yeeViewerLabel = hint;
+      }
     };
     // A forbidden optional endpoint is not a forbidden account.
     // Stop our own network probes on any restriction; never retry automatically.
@@ -2381,7 +2528,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const acceptAuth = (payload, generation) => {
       if (generation !== authEpoch || window.__yeeagentRestricted || !payload) return;
       if (payload.ok === false || payload.authenticated === false) { markAuthInvalid(); return; }
-      if (payload.ok === true) { acceptMuseIdentity(payload); markAuthOk(); }
+      if (payload.ok === true || payload.authenticated === true) { acceptMuseIdentity(payload); markAuthOk(); }
     };
     const origFetch = window.fetch;
     if (isPrimaryHost && typeof origFetch === 'function') {
@@ -2397,7 +2544,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         return false;
       };
       window.fetch = function(...args) {
-        const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+        const reqUrl = args[0] instanceof URL ? args[0].href : typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
         const reqInit = args[1];
         const reqMethod = String((reqInit && reqInit.method) || (args[0] && args[0].method) || 'GET').toUpperCase();
         const isUploadReq = reqMethod === 'PUT' || isBinaryReqBody(reqInit && reqInit.body);
@@ -2427,14 +2574,23 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             const ct = (res.headers && res.headers.get('content-type')) || '';
             const contentLen = parseInt((res.headers && res.headers.get('content-length')) || '0', 10) || 0;
             const skipBodyClone = !path || isUploadReq || res.bodyUsed || contentLen > 1048576 || UPLOAD_PATH_RE.test(path);
-            if (!skipBodyClone && (initHost === 'muse.ai' || initHost.endsWith('.muse.ai')) && parsedUrl.origin === location.origin && res.ok && (path === '/api/auth/check' || path === '/api/profile')) {
+            const museResponse = !skipBodyClone && isMuse && parsedUrl.origin === location.origin && res.ok && !res.redirected;
+            if (museResponse && (authRequest || path === '/api/profile' || path === '/api/me' || path === '/api/users/me' || path === '/api/auth/session')) {
               res.clone().json().then((payload) => {
                 if (authRequest) { acceptAuth(payload, generation); return; }
                 if (generation !== authEpoch || authCheck.status === 'invalid' || window.__yeeagentRestricted) return;
                 if (path === '/api/auth/check' && payload?.ok !== true) return;
                 if (payload?.ok === false || payload?.authenticated === false) return;
+                if (!payload || (path !== '/api/profile' && authCheck.status !== 'ok')) return;
                 acceptMuseIdentity(payload);
                 if (readMuseIdentity(payload)) markAuthOk();
+              }).catch(() => {});
+            }
+            if (museResponse && ct.includes('text/x-component') && /^\/(?:settings|account|profile)?\/?$/.test(path)) {
+              res.clone().text().then(text => {
+                if (generation !== authEpoch || authCheck.status === 'invalid' || window.__yeeagentRestricted) return;
+                const hint = readViewerRows(text);
+                if (hint) window.__yeeViewerLabel = hint;
               }).catch(() => {});
             }
             if (!skipBodyClone && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('stream') && (ct.includes('json') || ct.includes('text'))) {
@@ -2462,7 +2618,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             if (generation !== authEpoch || window.__yeeagentProbeStopped) return;
             if (r2 && noteRestriction('/api/auth/check', r2.status, true)) return;
             if (r2 && r2.status === 401) { markAuthInvalid(); return; }
-            if (r2 && r2.ok) {
+            if (r2 && r2.ok && !r2.redirected) {
               const auth = await r2.clone().json().catch(() => null);
               if (!window.__yeeagentProbeStopped) acceptAuth(auth, generation);
               return;
@@ -2616,8 +2772,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     let quotaText = (detail && (detail.planValue || detail.planLabel)) || (window.__maamQuota && window.__maamQuota.text) || '';
     let quotaPct = detail && typeof detail.planUsedPercent === 'number' ? Math.max(0, 100 - detail.planUsedPercent) : (window.__maamQuota ? window.__maamQuota.pct : null);
+    const displayHint = (host === 'muse.ai' || host === 'www.muse.ai') && !window.__yeeagentVerifiedEmail
+      ? window.__yeeMuseLabel?.() || '' : '';
     const foundEmail = window.__maamApiEmail || '';
-    return JSON.stringify({ auth: true, loggedOut: false, staleSession: false, typed, email: foundEmail, verifiedEmail: window.__yeeagentVerifiedEmail || '', avatar: '', quotaText, quotaPct, quotaDetail: detail });
+    return JSON.stringify({ auth: true, loggedOut: false, staleSession: false, typed, displayHint, email: foundEmail, verifiedEmail: window.__yeeagentVerifiedEmail || '', avatar: '', quotaText, quotaPct, quotaDetail: detail });
   } catch (_) {
     return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed: '', email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
   }

@@ -4400,6 +4400,7 @@ impl SessionManager {
         switch_seq,
         view_instance_id,
         identity,
+        display_hint,
         avatar_url,
         quota_text,
         quota_percent,
@@ -4419,12 +4420,16 @@ impl SessionManager {
           .apply_detected_metadata(
             app,
             AccountKey {
-              provider_id: pid,
+              provider_id: pid.clone(),
               uuid: norm_uuid,
             },
             view_instance_id,
             if identity.is_empty() { None } else { Some(identity) },
-            Some("已登录账号".to_string()),
+            // Keep the prefix and space. A bare email is promoted to account_email on store reload.
+            display_hint.filter(|_| pid.is_muse())
+              .and_then(|v| crate::storage::normalize_account_email(&v))
+              .map(|v| format!("≈ {v}"))
+              .or_else(|| Some("已登录账号".to_string())),
             avatar_url,
             quota_text,
             quota_percent,
@@ -5716,7 +5721,8 @@ impl SessionManager {
 
     let was_authenticated = target.auth_state == AuthState::Authenticated;
     let alias = target.alias.clone();
-    let revert_placeholder = target.auto_alias && target.alias == "已登录账号";
+    let revert_placeholder = target.auto_alias && (target.alias == "已登录账号"
+      || (key.provider_id.is_muse() && target.alias.starts_with("≈ ")));
     let store_changed = revert_placeholder
       || !(target.auth_state == AuthState::LoggedOut
         && target.cookie_expires_at_ms.is_none()

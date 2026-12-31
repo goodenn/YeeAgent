@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 const code = fs.readFileSync('src-tauri/plugins/account-session/ios/Sources/AccountWebViewController.swift', 'utf8');
 const start = code.indexOf('const readMuseIdentity = ');
-const end = code.indexOf('    const acceptMuseIdentity = ', start);
+const end = code.indexOf('    // Only inspect structured current-user records', start);
 assert.ok(start >= 0 && end > start);
 const read = vm.runInNewContext(code.slice(start,end) + '\nreadMuseIdentity');
 const email = 'dummy@fixture.invalid';
