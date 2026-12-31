@@ -811,6 +811,7 @@ type ModalMode =
     }
   | {
       kind: "note-picker";
+      directDraftKey?: string;
       target: "direct" | "group";
       query: string;
     }
@@ -1034,6 +1035,7 @@ type ModalMode =
     }
   | {
       kind: "prompt-templates";
+      directDraftKey?: string;
       editingId: string | null;
       shortcutDraft: string;
       titleDraft: string;
@@ -11784,6 +11786,7 @@ async function setModal(
     const isChildModal =
       next.kind === "media-preview" ||
       next.kind === "note-picker" ||
+      (modal.kind === "cue-auth" && next.kind === "prompt-templates") ||
       next.kind === "note-editor";
     const mobileChild = isMobilePlatform(snapshot?.platform) && (
       (modal.kind === "settings" && next.kind === "proxy-pool") ||
@@ -16583,6 +16586,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         <div class="tpl-preview">${escapeHtml(t.content)}</div>
                       </div>
                       <div class="tpl-item-ops">
+                        ${tModal.directDraftKey && !tModal.editingId && !tModal.titleDraft && !tModal.contentDraft && !tModal.shortcutDraft ? `<button class="mini-btn" data-insert-tpl-id="${escapeHtml(t.id)}" type="button" ${saving ? "disabled" : ""}>${getLanguage()==="en"?"Insert":"插入"}</button>` : ""}
                         <button class="mini-btn" data-edit-tpl-id="${escapeHtml(t.id)}" type="button" ${saving ? "disabled" : ""}>${tHtml("编辑")}</button>
                         <button class="mini-btn danger" data-delete-tpl-id="${escapeHtml(t.id)}" type="button" ${saving ? "disabled" : ""}>${tHtml("删除")}</button>
                       </div>
@@ -19600,7 +19604,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
           <div class="cue-direct-title-col">
             ${compactDot ? `
               <span class="cue-direct-name" title="${escapeHtml(cfg.displayName)}">${escapeHtml(cfg.displayName)}</span>
-              <div class="cue-direct-sub">${cfg.quotaPillHtml || cfg.subHtml || cfg.modeSegHtml || cfg.badgeHtml}</div>
+              <div class="cue-direct-sub">${cfg.quotaPillHtml || cfg.subHtml || ""}${cfg.modeSegHtml || cfg.badgeHtml}</div>
             ` : `<div class="cue-direct-title-row">
               <span class="cue-direct-name">${escapeHtml(cfg.displayName)}</span>
               ${cfg.modeSegHtml ?? cfg.badgeHtml}
@@ -19641,8 +19645,8 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
         <div id="direct-slash-menu" class="group-mention-menu slash-menu" hidden></div>
         <div class="group-input-row">
           <button id="direct-attach-btn" class="btn direct-attach-btn" type="button" title="${escapeHtml(attachTitle)}" ${cueDirectSending ? "disabled" : ""}>+</button>
-          <button id="direct-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>
-          <button id="direct-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
+          <button id="direct-template-btn" aria-label="${tHtml("Prompt 快捷指令模板")}" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>
+          <button id="direct-note-btn" aria-label="${tHtml("从笔记本引用内容")}" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
           ${!isMobile ? `<button class="btn direct-attach-btn" data-insert-workflow-prompt="direct" type="button" title="${tHtml("让当前 AI 生成可导入创意工作台的工作流")}">✨</button>` : ""}
           <div class="composer-input-box">
             ${attachTrayHtml}
@@ -35905,10 +35909,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   };
 
-  const openPromptTemplatesModal = async () => {
-    if (modal.kind !== "none") return;
+  const directDraftKey = activeDirectTarget ? `${activeDirectTarget.providerId}:${activeDirectTarget.uuid}` : undefined;
+  const openPromptTemplatesModal = async (key?: string) => {
+    if (modal.kind !== "none" && !(key && modal.kind === "cue-auth")) return;
     await setModal({
       kind: "prompt-templates",
+      directDraftKey: key,
       editingId: null,
       shortcutDraft: "",
       titleDraft: "",
@@ -35994,14 +36000,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     void openPromptTemplatesModal();
   });
   document.querySelector("#direct-template-btn")?.addEventListener("click", () => {
-    void openPromptTemplatesModal();
+    if (directDraftKey) void openPromptTemplatesModal(directDraftKey);
   });
   document.querySelector("#group-template-btn")?.addEventListener("click", () => {
     void openPromptTemplatesModal();
   });
   document.querySelector("#direct-note-btn")?.addEventListener("click", () => {
-    if (modal.kind !== "none") return;
-    void setModal({ kind: "note-picker", target: "direct", query: "" });
+    if (!directDraftKey || (modal.kind !== "none" && modal.kind !== "cue-auth")) return;
+    void setModal({ kind: "note-picker", target: "direct", directDraftKey, query: "" });
   });
   document.querySelector("#group-note-btn")?.addEventListener("click", () => {
     if (modal.kind !== "none") return;
@@ -36052,6 +36058,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       render();
     }
   });
+  document.querySelectorAll<HTMLButtonElement>("[data-insert-tpl-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (modal.kind !== "prompt-templates" || modal.saving || !modal.directDraftKey) return;
+      const template = state.promptTemplates?.find(t => t.id === btn.dataset.insertTplId);
+      if (!template) return;
+      const key = modal.directDraftKey;
+      const draft = cueDirectDrafts[key] ?? "";
+      cueDirectDrafts[key] = draft + (draft ? "\n" : "") + template.content;
+      await closeCurrentModal();
+    });
+  });
   document.querySelectorAll<HTMLButtonElement>("[data-pick-note-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (modal.kind !== "note-picker") return;
@@ -36061,12 +36078,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal.target === "group" && state.activeGroupId) {
         const cur = groupDrafts[state.activeGroupId] ?? "";
         groupDrafts[state.activeGroupId] = cur.trim() ? `${cur}\n\n${snippet}` : snippet;
-      } else if (state.activeAccount) {
-        const key = `${state.activeAccount.providerId}:${state.activeAccount.uuid}`;
+      } else if (modal.target === "direct" && modal.directDraftKey) {
+        const key = modal.directDraftKey;
         const cur = cueDirectDrafts[key] ?? "";
         cueDirectDrafts[key] = cur.trim() ? `${cur}\n\n${snippet}` : snippet;
       }
-      await setModal({ kind: "none" });
+      await closeCurrentModal();
     });
   });
   document.querySelector<HTMLInputElement>("#note-title-input")?.addEventListener("input", (ev) => {

@@ -27,8 +27,28 @@ with sync_playwright() as pw:
  p.wait_for_timeout(120)
  p.evaluate('document.activeElement.blur()')
  p.wait_for_timeout(100)
+ assert p.evaluate('bar.getBoundingClientRect().bottom===414')
+ p.evaluate('yeeMuseKeyboard(0)')
+ p.wait_for_timeout(100)
  assert p.evaluate("bar.style.translate==='' && document.querySelector('nav').style.visibility===''")
- p.evaluate("bar.setAttribute('role','dialog');document.querySelector('textarea').focus()")
+ p.evaluate("""()=>{
+   const clip=document.createElement('div');clip.id='clip';
+   clip.style.cssText="position:fixed;top:264px;left:0;width:100%;height:58px;overflow:hidden";
+   document.body.append(clip);clip.append(bar);
+   bar.style.cssText="position:absolute;top:0";
+   bar.innerHTML='<div><svg width="40" height="20"></svg></div><div style="flex:1;height:22px" role="textbox" contenteditable></div><div><svg width="40" height="20"></svg></div>';
+   document.querySelector('nav').innerHTML='<svg width="30"></svg>'.repeat(6);
+   document.querySelector('[role=textbox]').focus();yeeMuseKeyboard(422)
+ }""")
+ p.wait_for_timeout(450)
+ assert p.evaluate('bar.getBoundingClientRect().bottom===414 && document.querySelector("nav").style.visibility==="hidden"')
+ p.evaluate("yeeMuseKeyboard(380)")
  p.wait_for_timeout(120)
- assert p.evaluate("bar.style.translate===''")
+ assert p.evaluate('bar.getBoundingClientRect().bottom===372')
+ p.evaluate("document.activeElement.blur();yeeMuseKeyboard(0)")
+ p.wait_for_timeout(120)
+ assert p.evaluate("clip.style.translate==='' && document.querySelector('nav').style.visibility===''")
+ p.evaluate("bar.setAttribute('role','dialog');document.querySelector('[role=textbox]').focus();yeeMuseKeyboard(422)")
+ p.wait_for_timeout(120)
+ assert p.evaluate("clip.style.translate===''")
  print('PASS composer gap, small gap, upper field, blur reset, modal exclusion and host scope')

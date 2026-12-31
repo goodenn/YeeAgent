@@ -21576,3 +21576,13 @@ html[data-theme="dark"] .pool-warn-hint {
  .wx-mobile .dot-header .cue-direct-actions button:is(.btn,.wx-hdr-btn) {min-width:30px;padding-inline:3px}
  .wx-mobile .group-composer .group-input-row .direct-attach-btn {width:30px;min-width:30px}
 }
+.wx-mobile .dot-header .cue-direct-sub {flex-wrap:nowrap;gap:3px}
+.wx-mobile .dot-header .cue-direct-sub > :first-child {flex:0 1 auto}
+.wx-mobile .dot-header .cue-direct-sub > .wx-stage-mode-pill.proto {
+  flex:0 0 auto;display:inline-flex;align-items:center;font:500 10px/16px system-ui;
+  padding:0 3px;border-radius:6px;color:#08704a;background:#e1f7ec
+}
+:root[data-theme="dark"] .wx-mobile .dot-header .cue-direct-sub > .wx-stage-mode-pill.proto {color:#80e5b8;background:#183f33}
+.wx-mobile .tpl-item:has([data-insert-tpl-id]) {flex-wrap:wrap}
+.wx-mobile .tpl-item:has([data-insert-tpl-id]) .tpl-item-main {flex:1 1 160px;min-width:0}
+.wx-mobile .tpl-item-ops:has([data-insert-tpl-id]) {margin-left:auto;flex-wrap:wrap}

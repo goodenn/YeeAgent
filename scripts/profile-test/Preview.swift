@@ -36,7 +36,7 @@ class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     web.evaluateJavaScript("installKeyboard();window.pages") { result,error in
       guard let pages = result as? [String] else { self.save(String(describing:error),"error");return }
-      self.tasks = pages + ["dot-focus","room-focus","add-focus"]
+      self.tasks = pages + ["dot-focus","room-focus","add-focus","muse-focus"]
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.step() }
     }
   }
@@ -47,11 +47,27 @@ class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
     let key = task.replacingOccurrences(of:":",with:"-")
     var js = "preview('\(page)','zh-CN','light'); document.querySelectorAll('img[src^=\"/logos/\"]').forEach(el=>el.src=el.getAttribute('src').slice(1));"
     if task.hasSuffix("-focus") { js += "document.querySelector('.group-input-row textarea,.ios-account-fields input').focus();"}
+    if task == "muse-focus" {
+      js = """
+      document.body.innerHTML='<style>body{margin:0;background:#fafafa}#fixture{position:absolute;left:12px;right:12px;height:58px;display:flex;align-items:center;background:white;border-radius:30px;z-index:2}#fixture button{font-size:20px;width:54px;border:0;background:none}#fixture textarea{font-size:16px;flex:1;border:none;outline:none}nav{height:60px;width:100%;display:flex;position:absolute;justify-content:space-around}</style><div id="fixture"><button>＋</button><textarea id="mock" rows="1" placeholder="消息"></textarea><button>↑</button></div><nav><button>●</button><button>◆</button><button>☰</button></nav>';
+      document.getElementById('mock').focus();
+      function positionFixture(){
+        const bottom=visualViewport.height+visualViewport.offsetTop;
+        document.getElementById('fixture').style.top=(bottom-158)+'px';
+        document.querySelector('nav').style.top=(bottom-110)+'px';
+      }
+      visualViewport.addEventListener('resize',positionFixture);
+      positionFixture();
+      """
+    }
     web.evaluateJavaScript(js) { _,err in
+      if task == "muse-focus", let file = Bundle.main.url(forResource:"muse", withExtension:"js"), let script = try? String(contentsOf:file, encoding:.utf8) {
+        self.web.evaluateJavaScript(script, in:nil, in:.defaultClient, completionHandler:nil)
+      }
       if let e = err { self.save(e.localizedDescription,key+".err") }
       DispatchQueue.main.asyncAfter(deadline:.now() + (task.hasSuffix("-focus") ? 1.3 : 0.32)) {
         self.web.evaluateJavaScript("""
-        JSON.stringify([innerWidth,innerHeight,visualViewport.height,visualViewport.offsetTop,document.activeElement.id,...Array.from(document.querySelectorAll('.group-input-row, .group-input-row textarea, .group-send-btn, .ios-account-fields input:first-child')).map(el=>[el.className,el.getBoundingClientRect().top,el.getBoundingClientRect().bottom])])
+        JSON.stringify([innerWidth,innerHeight,visualViewport.height,visualViewport.offsetTop,document.activeElement.id,...Array.from(document.querySelectorAll('#fixture, .group-input-row, .group-input-row textarea, .group-send-btn, .ios-account-fields input:first-child')).map(el=>[el.className,el.getBoundingClientRect().top,el.getBoundingClientRect().bottom])])
         """) { data,_ in
           self.save("keyboard=\(self.keyboardY) "+(data as? String ?? ""),key+".txt")
           self.web.takeSnapshot(with:nil) { image,_ in

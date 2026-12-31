@@ -551,44 +551,78 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     original.push([el,prop,el.style.getPropertyValue(prop),el.style.getPropertyPriority(prop)]);
     el.style.setProperty(prop,value,'important');
   }
+  const fields='textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"]';
+  const actions='button,a,[role="tab"],[role="button"],input[type="file"],[tabindex="0"],svg';
+  let previous = null, observing = null;
+  const resize = new ResizeObserver(update);
   function sync() {
     raf = 0;
     restore();
-    const e = document.activeElement;
-    if (!e || !e.matches('textarea,[contenteditable="true"],[contenteditable="plaintext-only"]') ||
-        e.closest('dialog,[role="dialog"],[role="search"]') || vv.scale > 1.02 ||
-        (!nativeHeight && innerHeight - vv.height < 100)) return;
-    const bottom = vv.offsetTop + Math.min(vv.height,nativeHeight || vv.height);
+    const height = Math.min(vv.height,nativeHeight || vv.height);
+    const bottom = vv.offsetTop + height;
     const width = vv.width;
-    if (width > 600 || vv.height < 210) return;
-    // Only a wide, bottom-aligned composer with toolbar actions; never a login input.
-    let dock, rect;
+    if ((!nativeHeight && innerHeight - vv.height < 100) || width>600 || height<210 || vv.scale>1.02) {
+      previous=null;resize.disconnect();observing=null;return;
+    }
+    // A send may replace the editor before the keyboard starts dismissing.
+    let e=document.activeElement;
+    if (e===document.body && previous?.isConnected && nativeHeight) e=previous;
+    if (!e?.matches(fields) || e.matches('input') ||
+        e.closest('dialog,[role="dialog"],[role="search"],[aria-modal="true"]')) return;
+    const field=e.getBoundingClientRect();
+    if (field.width<60 || field.height<10) return;
+    let dock,rect;
     for (let node=e.parentElement;node && node!==document.body;node=node.parentElement) {
       const r=node.getBoundingClientRect();
-      if (r.height>158) break;
-      if (r.width>=width*.74 && r.height>=36 && r.top>=vv.offsetTop+(bottom-vv.offsetTop)*.34 &&
-          node.querySelectorAll('button,[role="button"],input[type="file"]').length>=2) {
-        dock=node;rect=r;break;
+      if (r.width<width*.72 || r.height<32 || r.height>Math.min(220,height*.6) ||
+          r.top<vv.offsetTop+height*.20 || r.bottom-field.bottom>48) continue;
+      // Some toolbars are plain divs with nested icons instead of buttons.
+      let left=false,right=false;
+      for(const action of node.querySelectorAll(actions)) {
+        const a=action.getBoundingClientRect();
+        if (!a.width || !a.height || a.bottom<r.top || a.top>r.bottom || e.contains(action)) continue;
+        left ||= a.right<=field.left+12;
+        right ||= a.left>=field.right-12;
       }
+      if (left && right) {dock=node;rect=r;break}
     }
-    if (!dock || getComputedStyle(dock).translate!=='none') return;
+    if (!dock) return;
+    previous=e;
+    if (observing!==dock) {resize.disconnect();resize.observe(dock);observing=dock}
     const gap=bottom-rect.bottom;
-    if (gap<34 || gap>170) return;
-    // A navigation strip can occupy the same area. Hide it only during composition.
+    if (gap<26 || gap>Math.min(210,height*.55)) return;
+    // Hit-test the full tab strip including bars higher than the end of the editor.
     const tabs=new Set();
-    for (const x of [.08,.35,.68,.92]) {
-      let node=document.elementFromPoint(width*x,rect.bottom+Math.min(15,gap/2));
-      while(node && node!==document.body && !node.contains(dock)) {
-        const r=node.getBoundingClientRect();
-        if(r.width>width*.76 && r.height<=160 && r.top>=rect.bottom-36 &&
-           node.querySelectorAll('button,a,[role=tab],[role=button]').length>=3){
-          tabs.add(node);break;
+    for (const dy of [6,22,44,68]) {
+      if (dy>=gap) break;
+      for (const x of [.08,.32,.65,.91]) {
+        let node=document.elementFromPoint(width*x,rect.bottom+dy);
+        while(node && node!==document.body && !node.contains(dock)) {
+          const r=node.getBoundingClientRect();
+          if (r.width>width*.76 && r.height<=180 && r.top>=rect.bottom-50 &&
+              !node.querySelector(fields) && (node.querySelectorAll('button,a,[role=tab],[role=button]').length>=3 ||
+              node.querySelectorAll('svg').length>=4)) {tabs.add(node);break}
+          node=node.parentElement;
         }
-        node=node.parentElement;
       }
     }
-    for (const bar of tabs) set(bar,'visibility','hidden');
-    set(dock,'translate','0 '+Math.round(gap-8)+'px');
+    for (const bar of tabs) {set(bar,'visibility','hidden');set(bar,'pointer-events','none')}
+    // Move the closest wrapper that won't clip the editor. Leave the page's own transforms intact.
+    let mover=dock;
+    for(let el=dock.parentElement;el && el!==document.body;el=el.parentElement) {
+      const r=el.getBoundingClientRect();
+      if(r.bottom>=bottom-8 || getComputedStyle(el).overflowY==='visible') continue;
+      if(r.height>rect.height+64 || r.top<rect.top-42) break;
+      mover=el;
+    }
+    const offset=Math.round(gap-8);
+    set(mover,'transition','none');
+    if(getComputedStyle(mover).translate==='none') set(mover,'translate','0 '+offset+'px');
+    else {
+      const base=getComputedStyle(mover).transform;
+      set(mover,'transform','translateY('+offset+'px) '+(base==='none'?'':base));
+    }
+    set(mover,'z-index','10');
     const moved=e.getBoundingClientRect();
     const hit=document.elementFromPoint(moved.left+moved.width/2,moved.top+moved.height/2);
     if (!hit || !dock.contains(hit) || Math.abs(dock.getBoundingClientRect().bottom-bottom+8)>3) restore();
@@ -601,7 +635,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   vv.addEventListener('resize',update);
   vv.addEventListener('scroll',update);
   for(const event of ['focusin','focusout','input']) document.addEventListener(event,update,true);
-  window.addEventListener('pagehide',()=>{cancelAnimationFrame(raf);raf=0;clearTimeout(timer);nativeHeight=0;restore()});
+  window.addEventListener('pagehide',()=>{cancelAnimationFrame(raf);raf=0;clearTimeout(timer);nativeHeight=0;resize.disconnect();observing=null;previous=null;restore()});
 })();
 """#
   private static let hintWorld = WKContentWorld.world(name: "YeeAgent.MuseLabel")
@@ -855,7 +889,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   override func viewDidLoad() {
     super.viewDidLoad()
     setupUI()
-    for name in [UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+    for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(museKeyboard(_:)), name: name, object: nil)
     }
     if currentSpec.providerId == "muse" {

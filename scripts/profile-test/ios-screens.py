@@ -9,6 +9,14 @@ js=src.rsplit('void bootstrap();',1)[0]+"""
 window.__TAURI_INTERNALS__={invoke:async()=>null,convertFileSrc:()=>''};
 window.grow=autoResizeComposerTextarea;
 window.installKeyboard=()=>installIosViewport(()=>{});
+window.clearTestDraft=()=>{delete cueDirectDrafts['dot:fixture']};
+window.emptyDot=()=>{
+ preview('dot','zh-CN','light');
+ snapshot.cueDirectChats[0].messages=[];
+ snapshot.promptTemplates=[{id:'tpl',shortcut:'hi',title:'问好',content:'Hello'}];
+ snapshot.notes=[{id:'note',title:'test',content:'World',tags:[],updatedAtMs:1}];
+ render();
+};
 window.currentSheet=()=>modal.kind;
 window.busy=v=>modal.testing=v;
 window.start=()=>{installMobileSheets(()=>modal,requestSheetClose);render()};
@@ -207,6 +215,17 @@ with sync_playwright() as pw:
  failures=[]; count=0
  p.add_script_tag(content=re.sub(r'import_meta[0-9]*[.]glob', '(() => ({}))',code.stdout))
  gestures(p)
+ p.evaluate('emptyDot()')
+ p.fill('#cue-direct-input','Draft')
+ for btn,picker,expected in [('template','[data-insert-tpl-id]','Draft\nHello'),('note','[data-pick-note-id]','Draft\nHello\n\n[笔记: test]\nWorld')]:
+  p.tap('#direct-'+btn+'-btn')
+  p.tap(picker)
+  assert p.input_value('#cue-direct-input')==expected,p.input_value('#cue-direct-input')
+  p.tap('#direct-'+btn+'-btn')
+  p.tap('#modal-cancel-btn')
+  assert p.input_value('#cue-direct-input')==expected
+ p.evaluate('clearTestDraft()')
+ print('PASS empty Dot draft, prompt, note and return')
  for w,h in [(430,932),(320,568),(375,812),(393,852),(820,1180),(932,430)][:int(os.getenv('N',6))]:
   p.set_viewport_size({'width':w,'height':h})
   for lang,theme in [('zh-CN','light'),('en','dark')][:int(os.getenv('L',2))]:

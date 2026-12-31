@@ -10,6 +10,14 @@ xcrun simctl boot "$id"
 app="$RUNNER_TEMP/Preview.app"
 mkdir -p "$app"
 WK_EXPORT="$app" python3 scripts/profile-test/ios-screens.py
+python3 - "$app" <<'PYTHON'
+from pathlib import Path
+import sys
+src=Path("src-tauri/plugins/account-session/ios/Sources/AccountWebViewController.swift").read_text()
+script=src.split('let museKeyboardScript = #"""')[1].split('"""#')[0]
+# Use a file-only fixture in an isolated simulator test app.
+Path(sys.argv[1],"muse.js").write_text(script.replace("location.protocol !== 'https:' || !['www.muse.ai','muse.ai'].includes(location.hostname)", "location.protocol !== 'file:'"))
+PYTHON
 cp -R public/logos "$app/logos"
 xcrun --sdk iphonesimulator swiftc -parse-as-library -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target "$(uname -m)-apple-ios17.0-simulator" scripts/profile-test/Preview.swift -o "$app/Preview"
 python3 - "$app" <<'PY'
