@@ -10,20 +10,8 @@ concurrency:
   group: yeeagent-ios-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  preflight:
-    if: github.ref == 'refs/heads/yeeagent-ios-0112'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - run: node scripts/test-ios-direct.mjs
   ipa:
-    if: github.ref != 'refs/heads/yeeagent-ios-0112'
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 100
     env:
       DIEHAO_EDITION: community
@@ -62,6 +50,7 @@ jobs:
           printf '#[path="%s/src-tauri/src/dot_frames.rs"] mod frames;\n' "$PWD" >/tmp/dot_frames_test.rs
           rustc --edition 2021 --test /tmp/dot_frames_test.rs -o /tmp/yee-dot-test
           /tmp/yee-dot-test
+          swiftc -parse src-tauri/plugins/account-session/ios/Sources/*.swift
           node scripts/test-ios-direct.mjs
           node scripts/profile-test/muse-identity-tests.mjs
           node scripts/profile-test/v0101-regressions.mjs
@@ -75,7 +64,7 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8765/ >/dev/null || { cat /tmp/yeeagent-profile-test.log; exit 1; }
-          swiftc -parse-as-library -target x86_64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
+          swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
           /tmp/yeeagent-webkit-tests
       - name: Prepare native iOS tools
         timeout-minutes: 30
@@ -102,7 +91,7 @@ jobs:
           shasum -a 256 YeeAgent-ios-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: YeeAgent-ios-unsigned
+          name: YeeAgent-0.10.12-ios-unsigned
           path: |
             src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
             src-tauri/target/ios/SHA256SUMS.txt
