@@ -27,9 +27,14 @@ PY
 codesign --force --sign - "$app"
 xcrun simctl bootstatus "$id" -b
 xcrun simctl install "$id" "$app"
-xcrun simctl launch "$id" local.yee.preview
+# A newly booted simulator may report ready before SpringBoard accepts launches.
+sleep 20
+for wait in 10 20 30; do
+  xcrun simctl launch "$id" local.yee.preview && break
+  sleep "$wait"
+done
 dir="$(xcrun simctl get_app_container "$id" local.yee.preview data)/Documents"
-for i in {1..170}; do if [[ -f "$dir/done" || -f "$dir/error" ]]; then break; fi; sleep 1; done
+for i in {1..170}; do if [[ "$i" == 50 && ! -e "$dir/dot.png" ]]; then xcrun simctl launch --terminate-running-process "$id" local.yee.preview || true; fi; if [[ -f "$dir/done" || -f "$dir/error" ]]; then break; fi; sleep 1; done
 cp -R "$dir/." "$out/"
 ls -l "$out"
 cat "$out"/*focus.txt
