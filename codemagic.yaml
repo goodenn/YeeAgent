@@ -1,0 +1,58 @@
+# Codemagic CI: build the unsigned iOS IPA for YeeAgent (Tauri 2, community edition).
+# Mirrors .github/workflows/yeeagent-ios.yml on the yeeagent-ios-0111 branch:
+# Node 22 + Go 1.25 + Rust stable (aarch64-apple-ios) + xcodegen, then the
+# repo's own scripts/build-ios-ipa.sh. Minimum iOS version is 17.0
+# (src-tauri/tauri.conf.json). No code signing; the IPA is unsigned.
+workflows:
+  ios-unsigned:
+    name: iOS unsigned IPA (community)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+      xcode: latest
+      vars:
+        DIEHAO_EDITION: "community"
+        DIEHAO_SERVER_URL: ""
+        DIEHAO_PRO_PUBLIC_KEY_B64: ""
+        MAAM_RELAY_URL: ""
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/.cargo/registry
+        - ~/.cargo/git
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: yeeagent-ios-0111
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Install Go
+        script: |
+          if ! command -v go >/dev/null 2>&1; then
+            brew install go
+          fi
+          go version
+      - name: Install Rust toolchain
+        script: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          fi
+          source "$HOME/.cargo/env"
+          rustup target add aarch64-apple-ios
+          rustc --version
+      - name: Install xcodegen
+        script: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+      - name: Install JS dependencies
+        script: npm ci
+      - name: Build unsigned IPA
+        script: |
+          source "$HOME/.cargo/env"
+          bash scripts/build-ios-ipa.sh
+    artifacts:
+      - src-tauri/target/ios/*.ipa
