@@ -1,24 +1,110 @@
-name: iOS layout preview
+name: Dot loopback transport regression
 on:
   push:
-    branches: ['yeeagent-preview-0111*']
+    branches: ['yeeagent-dot-loopback-0111*']
 permissions:
   contents: read
 jobs:
-  preview:
-    runs-on: macos-15-intel
-    timeout-minutes: 35
+  loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - run: npm ci
-      - run: bash scripts/profile-test/simulator.sh
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: preview
-          path: ${{ runner.temp }}/preview
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run the app lookup against local fixtures without accounts or web access
+        run: |
+          mkdir -p /tmp/check-dot/src
+          cp src-tauri/src/dot_frames.rs /tmp/check-dot/src/
+          cp src-tauri/Cargo.lock /tmp/check-dot/
+          cat > /tmp/check-dot/Cargo.toml <<'TOML'
+          [package]
+          name = "dot-loopback"
+          version = "0.1.0"
+          edition = "2021"
+          [dependencies]
+          rand = "0.8"
+          reqwest = {version = "0.13",default-features = false,features = ["rustls"]}
+          tokio = {version = "1",features = ["full"]}
+          serde_json = "1"
+          url = "2"
+          TOML
+          python3 - <<'PY'
+          from pathlib import Path
+          d=Path('src-tauri/src/protocol_dot.rs').read_text()
+          c=Path('src-tauri/src/protocol_client.rs').read_text()
+          def part(s,a,b): return s[s.index(a):s.index(b,s.index(a))]
+          body=part(d,'pub struct DotProfile','pub fn select_dot_profile')+part(d,'fn is_cloudflare_html','pub async fn fetch_session_info')+part(d,'async fn decode_backend_response','async fn create_dot_profile')
+          body=body.replace('format!("{DOT_BACKEND_API_BASE}{PATH}")','format!("{}{PATH}",session.0)')
+          policy=part(c,'pub fn is_retryable_transport_or_tls_chain','pub fn is_transient_pre_send_error_message')+part(c,'pub fn classify_transport_hint','\n}',) + '\n}\n'+part(c,'pub fn format_reqwest_error','\n}')+'\n}'
+          Path('/tmp/check-dot/src/main.rs').write_text('''
+          use std::time::Duration;
+          use url::Url;
+          use serde_json::Value;
+          mod dot_frames;
+          struct DotSessionInfo(String);
+          fn build_backend_api_headers(_: &DotSessionInfo) -> reqwest::header::HeaderMap {Default::default()}
+          #[derive(Debug)] enum ProtocolOutcome<T>{ Ok(T),NeedsAuth(String),NeedsApproval{},FallbackWebView(String) }
+          mod protocol_client {
+            pub fn evict_protocol_http_client(_:Option<&url::Url>) {}
+            pub fn build_fresh_protocol_http_client(proxy:Option<&url::Url>,_:u64)->Result<reqwest::Client,()>{
+              assert!(proxy.is_none());Ok(reqwest::Client::builder().no_proxy().http1_only().build().unwrap())
+            }
+          '''+policy+'}\n#[derive(Debug)]\n'+body)
+          PY
+          cd /tmp/check-dot
+          cat >>src/main.rs <<'RUST'
+          #[tokio::main]
+          async fn main(){
+            use std::sync::{Arc,atomic::{AtomicUsize,Ordering::SeqCst}};
+            use tokio::io::{AsyncReadExt,AsyncWriteExt};
+            for (name,codes,want) in [
+              ("handshake EOF",vec![0,0,0],"TLS"),
+              ("mixed gateway",vec![502,504,200],"ok"),
+              ("retry after",vec![503],"HTTP 503"),
+              ("gateway exhausted",vec![502,502,502],"网关"),
+              ("denied",vec![403],"权限"),
+              ("rate",vec![429],"HTTP 429"),
+              ("auth",vec![401],"auth"),
+              ("invalid body",vec![299,200],"ok"),
+              ("challenge",vec![5030],"验证"),
+              ("normal",vec![200],"ok")
+            ]{
+              let n=codes.len();
+              let hits=Arc::new(AtomicUsize::new(0));let count=hits.clone();
+              let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+              let scheme=if codes[0]==0 {"https"} else {"http"};
+              let session=DotSessionInfo(format!("{scheme}://{}/backend-api",listener.local_addr().unwrap()));
+              let server=tokio::spawn(async move {
+                loop {
+                  let (mut stream,_)=listener.accept().await.unwrap();
+                  let i=count.fetch_add(1,SeqCst);
+                  let code=*codes.get(i).unwrap_or(&500);
+                  let mut b=[0;8192];let size=stream.read(&mut b).await.unwrap();
+                  if code==0 {assert_eq!(b[0],22);continue}
+                  assert!(std::str::from_utf8(&b[..size]).unwrap().starts_with("GET /backend-api/tbo?limit=25&include_room_preview=false "));
+                  let body=if code==200 {r#"{"items":[{"id":"fixture"}]}"#}else{"{}"};
+                  let header=match code{503=>"Retry-After: 10\r\n",5030=>"cf-mitigated: challenge\r\n",_=>""};
+                  let status=if code==5030 {503}else{code};
+                  let msg=format!("HTTP/1.1 {status} Fixture\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+                  stream.write_all(msg.as_bytes()).await.unwrap();
+                }
+              });
+              let mut client=protocol_client::build_fresh_protocol_http_client(None,240).unwrap();
+              let out=fetch_dot_profiles(&mut client,None,&session).await;
+              server.abort();
+              let actual=match out {
+                ProtocolOutcome::Ok(rows)=>{assert_eq!(rows[0].id,"fixture");"ok".to_owned()},
+                ProtocolOutcome::NeedsAuth(_)=>"auth".to_owned(),
+                ProtocolOutcome::FallbackWebView(msg)=>msg,_=>panic!()
+              };
+              assert_eq!(hits.load(SeqCst),n,"{name}: {actual}");
+              if name!="challenge" {assert!(actual.contains(want),"{name}: {actual}");}
+              else {assert!(actual.contains("503")||actual.contains("验证"));}
+              println!("PASS: {name}, {n} requests, {actual}");
+            }
+          }
+          RUST
+          cargo build --quiet
+          cargo run --offline --quiet
