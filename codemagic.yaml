@@ -13,9 +13,6 @@ workflows:
       xcode: latest
       vars:
         DIEHAO_EDITION: "community"
-        DIEHAO_SERVER_URL: ""
-        DIEHAO_PRO_PUBLIC_KEY_B64: ""
-        MAAM_RELAY_URL: ""
     cache:
       cache_paths:
         - ~/.npm
