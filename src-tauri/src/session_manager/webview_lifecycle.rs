@@ -4062,29 +4062,33 @@ impl SessionManager {
     view_instance_id: u64,
     is_cold_start: bool,
   ) -> Result<ManagerSnapshot, String> {
-    let caps = match crate::platform::mobile::check_capabilities(app).await {
-      Ok(c) => c,
-      Err(err) => {
+    // iOS 17 checks the exact UUID in openAccountSession on cold starts.
+    // Do not enumerate every store over IPC on each tap.
+    #[cfg(not(target_os = "ios"))]
+    {
+      let caps = match crate::platform::mobile::check_capabilities(app).await {
+        Ok(c) => c,
+        Err(err) => {
+          let mut locked = self.inner.lock().await;
+          locked.notice = Some(format!("检测移动端 WebView 独立容器能力失败: {err}"));
+          return Ok(Self::snapshot_from_locked(&locked));
+        }
+      };
+
+      if !caps.multi_profile_supported {
         let mut locked = self.inner.lock().await;
-        locked.notice = Some(format!("检测移动端 WebView 独立容器能力失败: {err}"));
+        #[cfg(not(target_os = "ios"))]
+        let msg = "当前设备系统 WebView 不支持 MULTI_PROFILE 多资料隔离，请先更新 Android System WebView 后重试";
+        locked.notice = Some(msg.to_string());
         return Ok(Self::snapshot_from_locked(&locked));
       }
-    };
 
-    if !caps.multi_profile_supported {
-      let mut locked = self.inner.lock().await;
-      #[cfg(target_os = "ios")]
-      let msg = "当前系统 WKWebView 不支持独立会话隔离（需 iOS 16+）";
-      #[cfg(not(target_os = "ios"))]
-      let msg = "当前设备系统 WebView 不支持 MULTI_PROFILE 多资料隔离，请先更新 Android System WebView 后重试";
-      locked.notice = Some(msg.to_string());
-      return Ok(Self::snapshot_from_locked(&locked));
-    }
+      if is_cold_start && !caps.profile_names.iter().any(|n| n == &account.uuid) {
+        let mut locked = self.inner.lock().await;
+        locked.notice = Some("上次已提交账号的系统 Profile 已丢失，已停留在管理页".to_string());
+        return Ok(Self::snapshot_from_locked(&locked));
+      }
 
-    if is_cold_start && !caps.profile_names.iter().any(|n| n == &account.uuid) {
-      let mut locked = self.inner.lock().await;
-      locked.notice = Some("上次已提交账号的系统 Profile 已丢失，已停留在管理页".to_string());
-      return Ok(Self::snapshot_from_locked(&locked));
     }
 
     let key = AccountKey {

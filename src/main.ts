@@ -19569,6 +19569,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       `
       : "";
 
+  const compactDot = isMobile && cfg.providerId === "dot";
   const headerHtml =
     !isMobile && !cfg.isModal
       ? `
@@ -19592,22 +19593,25 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       ${cfg.limitBannerHtml ?? ""}
       `
       : `
-      <div class="group-chat-header cue-direct-header wx-mob-chat-header">
+      <div class="group-chat-header cue-direct-header wx-mob-chat-header${compactDot ? " dot-header" : ""}">
         <div class="cue-direct-identity wx-mob-direct-ident">
           ${isMobile && cfg.isModal ? `<button id="modal-cancel-btn" class="ghost-icon-btn mobile-chat-back-btn" type="button" aria-label="${tHtml("返回")}">←</button>` : ""}
           ${cfg.presenceDotHtml ?? ""}
           <div class="cue-direct-title-col">
-            <div class="cue-direct-title-row">
+            ${compactDot ? `
+              <span class="cue-direct-name" title="${escapeHtml(cfg.displayName)}">${escapeHtml(cfg.displayName)}</span>
+              <div class="cue-direct-sub">${cfg.quotaPillHtml || cfg.subHtml || cfg.modeSegHtml || cfg.badgeHtml}</div>
+            ` : `<div class="cue-direct-title-row">
               <span class="cue-direct-name">${escapeHtml(cfg.displayName)}</span>
               ${cfg.modeSegHtml ?? cfg.badgeHtml}
             </div>
-            ${cfg.quotaPillHtml ? `<div class="cue-direct-sub">${cfg.quotaPillHtml}</div>` : cfg.subHtml ? `<div class="cue-direct-sub">${cfg.subHtml}</div>` : ""}
+            ${cfg.quotaPillHtml ? `<div class="cue-direct-sub">${cfg.quotaPillHtml}</div>` : cfg.subHtml ? `<div class="cue-direct-sub">${cfg.subHtml}</div>` : ""}`}
           </div>
         </div>
         <div class="group-header-actions cue-direct-actions wx-mob-hdr-ops">
           <button id="direct-search-toggle-btn" class="wx-hdr-btn icon-only ${directSearchOpen ? "active" : ""}" type="button" title="${tHtml("搜索当前对话")}">${ICON_SEARCH}</button>
           ${hasTopics ? `<div class="direct-topics-wrap"><button id="direct-topics-toggle-btn" class="wx-hdr-btn ${directTopicsOpen ? "active" : ""}" type="button" title="${tHtml("历史话题")}">${tHtml("话题({0})", archivedTopics.length)}</button>${topicsPopoverHtml}</div>` : ""}
-          ${isPluginAgentStage ? "" : `<button id="cue-direct-new-topic-btn" class="wx-hdr-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${tHtml("新对话")}</button>`}
+          ${isPluginAgentStage ? "" : `<button id="cue-direct-new-topic-btn" aria-label="${tHtml("新对话")}" class="wx-hdr-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${compactDot ? ICON_EDIT : tHtml("新对话")}</button>`}
           ${cfg.extraHeaderActionsHtml}
           ${cfg.logoutBtnHtml ?? ""}
           ${cfg.isModal && !isMobile ? `<button id="modal-cancel-btn" class="ghost-icon-btn" type="button" aria-label="${tHtml("关闭")}">✕</button>` : ""}
@@ -31158,7 +31162,20 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
-    document.querySelector("#dot-logout-btn")?.addEventListener("click", () => {
+    document.querySelector("#dot-logout-btn")?.addEventListener("click", async (event) => {
+      const source = event.currentTarget as HTMLElement;
+      if (source.closest(".dot-header")) {
+        const dialog = document.createElement("dialog");
+        dialog.className = "yee-discard";
+        dialog.innerHTML = `<h2>${tHtml("退出当前账号")}？</h2><form method="dialog"><button autofocus value="cancel">${tHtml("取消")}</button><button value="logout">${tHtml("退出")}</button></form>`;
+        document.body.append(dialog);
+        const choice = new Promise<void>(resolve => dialog.addEventListener("close", () => resolve(), {once:true}));
+        dialog.addEventListener("click", ev => { if (ev.target === dialog) dialog.close(); });
+        dialog.showModal();
+        await choice;
+        dialog.remove();
+        if (dialog.returnValue !== "logout" || !source.isConnected) return;
+      }
       void runCueStageAction(async () => {
         dotCallbackDraft = "";
         dotShowManualPaste = false;

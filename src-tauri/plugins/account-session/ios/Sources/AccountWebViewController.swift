@@ -534,6 +534,76 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var detectedDisplayAlias: String?
   private var loginHint: (email: String, time: TimeInterval)?
   private var profileHint: String?
+  private static let museKeyboardScript = #"""
+(() => {
+  if (location.protocol !== 'https:' || !['www.muse.ai','muse.ai'].includes(location.hostname)) return;
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let nativeHeight = 0, raf = 0, timer = 0, original = [];
+  function restore() {
+    for (const [el, prop, value, priority] of original) {
+      if (value) el.style.setProperty(prop,value,priority);
+      else el.style.removeProperty(prop);
+    }
+    original = [];
+  }
+  function set(el, prop, value) {
+    original.push([el,prop,el.style.getPropertyValue(prop),el.style.getPropertyPriority(prop)]);
+    el.style.setProperty(prop,value,'important');
+  }
+  function sync() {
+    raf = 0;
+    restore();
+    const e = document.activeElement;
+    if (!e || !e.matches('textarea,[contenteditable="true"],[contenteditable="plaintext-only"]') ||
+        e.closest('dialog,[role="dialog"],[role="search"]') || vv.scale > 1.02 ||
+        (!nativeHeight && innerHeight - vv.height < 100)) return;
+    const bottom = vv.offsetTop + Math.min(vv.height,nativeHeight || vv.height);
+    const width = vv.width;
+    if (width > 600 || vv.height < 210) return;
+    // Only a wide, bottom-aligned composer with toolbar actions; never a login input.
+    let dock, rect;
+    for (let node=e.parentElement;node && node!==document.body;node=node.parentElement) {
+      const r=node.getBoundingClientRect();
+      if (r.height>158) break;
+      if (r.width>=width*.74 && r.height>=36 && r.top>=vv.offsetTop+(bottom-vv.offsetTop)*.34 &&
+          node.querySelectorAll('button,[role="button"],input[type="file"]').length>=2) {
+        dock=node;rect=r;break;
+      }
+    }
+    if (!dock || getComputedStyle(dock).translate!=='none') return;
+    const gap=bottom-rect.bottom;
+    if (gap<34 || gap>170) return;
+    // A navigation strip can occupy the same area. Hide it only during composition.
+    const tabs=new Set();
+    for (const x of [.08,.35,.68,.92]) {
+      let node=document.elementFromPoint(width*x,rect.bottom+Math.min(15,gap/2));
+      while(node && node!==document.body && !node.contains(dock)) {
+        const r=node.getBoundingClientRect();
+        if(r.width>width*.76 && r.height<=160 && r.top>=rect.bottom-36 &&
+           node.querySelectorAll('button,a,[role=tab],[role=button]').length>=3){
+          tabs.add(node);break;
+        }
+        node=node.parentElement;
+      }
+    }
+    for (const bar of tabs) set(bar,'visibility','hidden');
+    set(dock,'translate','0 '+Math.round(gap-8)+'px');
+    const moved=e.getBoundingClientRect();
+    const hit=document.elementFromPoint(moved.left+moved.width/2,moved.top+moved.height/2);
+    if (!hit || !dock.contains(hit) || Math.abs(dock.getBoundingClientRect().bottom-bottom+8)>3) restore();
+  }
+  function update(){
+    if (!raf) raf=requestAnimationFrame(sync);
+    clearTimeout(timer);timer=setTimeout(sync,350);
+  }
+  window.yeeMuseKeyboard = h => {nativeHeight=h;update()};
+  vv.addEventListener('resize',update);
+  vv.addEventListener('scroll',update);
+  for(const event of ['focusin','focusout','input']) document.addEventListener(event,update,true);
+  window.addEventListener('pagehide',()=>{cancelAnimationFrame(raf);raf=0;clearTimeout(timer);nativeHeight=0;restore()});
+})();
+"""#
   private static let hintWorld = WKContentWorld.world(name: "YeeAgent.MuseLabel")
 
   private func installLoginLabel(_ controller: WKUserContentController) {
@@ -785,7 +855,37 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   override func viewDidLoad() {
     super.viewDidLoad()
     setupUI()
-    bindSessionSpec(currentSpec)
+    if currentSpec.providerId == "muse" {
+      for name in [UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+        NotificationCenter.default.addObserver(self, selector: #selector(museKeyboard(_:)), name: name, object: nil)
+      }
+      let initial = currentSpec
+      titleLabel.text = AccountSessionLanguage.localizeTitle("\(initial.providerName) · \(initial.alias)")
+      spinner.startAnimating()
+      // Allow the native transition to start before constructing WebKit.
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self, self.mainWebView == nil,
+              AccountSessionCoordinator.shared.isCurrent(initial.switchSeq, initial.viewInstanceId) else { return }
+        self.bindSessionSpec(initial)
+      }
+    } else {
+      bindSessionSpec(currentSpec)
+    }
+  }
+
+  @objc private func museKeyboard(_ note: Notification) {
+    guard currentSpec.providerId == "muse", let web = mainWebView,
+          let window = web.window, ownsView(web), popupWebView == nil else { return }
+    var height: CGFloat = 0
+    if note.name != UIResponder.keyboardWillHideNotification,
+       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+      let covered = web.bounds.intersection(window.screen.coordinateSpace.convert(frame, to: web))
+      if !covered.isNull, covered.width >= web.bounds.width * 0.9, covered.height > 100,
+         covered.maxY >= web.bounds.maxY - 1 {
+        height = covered.minY - web.bounds.minY
+      }
+    }
+    web.evaluateJavaScript("window.yeeMuseKeyboard?.(\(height))", in: nil, in: Self.hintWorld, completionHandler: nil)
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -1067,6 +1167,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     } else {
       config.preferences.javaScriptEnabled = true
+    }
+    if spec.providerId == "muse" {
+      config.userContentController.addUserScript(WKUserScript(source: Self.museKeyboardScript,
+        injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.hintWorld))
     }
     installLoginLabel(config.userContentController)
     config.userContentController.add(WeakScriptMessageProxy(self), name: "diehaoDesktop")

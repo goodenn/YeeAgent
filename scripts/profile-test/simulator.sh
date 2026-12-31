@@ -10,6 +10,7 @@ xcrun simctl boot "$id"
 app="$RUNNER_TEMP/Preview.app"
 mkdir -p "$app"
 WK_EXPORT="$app" python3 scripts/profile-test/ios-screens.py
+cp -R public/logos "$app/logos"
 xcrun --sdk iphonesimulator swiftc -parse-as-library -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target "$(uname -m)-apple-ios17.0-simulator" scripts/profile-test/Preview.swift -o "$app/Preview"
 python3 - "$app" <<'PY'
 import plistlib,sys
