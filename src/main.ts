@@ -19525,6 +19525,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   </div>
                 `;
               }
+              const dotPending = cfg.providerId === "dot" && /Dot (已确认发送|发送结果待确认|暂未确认回复|连接中断|回复可能不完整)/.test(msg.error ?? "");
               const stopped = msg.status === "error" && msg.error === "已手动停止生成";
               const statusPill = stopped ? `<span class="group-status-pill">${getLanguage()==="en"?"Stopped":"已停止"}</span>` :
                 msg.status === "sending"
@@ -19536,7 +19537,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                       : msg.status === "needs_auth"
                         ? `<span class="group-status-pill warn">${tHtml("需重新授权")}</span>`
                         : msg.status === "error"
-                          ? `<span class="group-status-pill err">${tHtml("发送失败")}</span>`
+                          ? `<span class="group-status-pill err">${tHtml(dotPending ? "回复待确认" : "发送失败")}</span>`
                           : "";
               const mediaItems = msg.media ?? [];
               const mediaHtml = renderMessageMediaHtml(mediaItems, { providerId: cfg.providerId, accountUuid: cfg.uuid });
@@ -19581,7 +19582,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   ? `<div class="group-error-box">
                       ${msg.error ? `<span>${escapeHtml(tBackend(msg.error))}</span>` : ""}
                       <div class="direct-error-inline-actions">
-                        <button class="btn mini-test-btn" data-direct-retry-msg-id="${escapeHtml(msg.id)}" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("重试")}</button>
+                        <button class="btn mini-test-btn" data-confirm-resend="${dotPending ? "yes" : "no"}" data-direct-retry-msg-id="${escapeHtml(msg.id)}" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml(dotPending ? "确认重发…" : "重试")}</button>
                         ${cfg.canSwitchWebView ? `<button class="btn mini-test-btn direct-switch-webview-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("切回网页端处理")}</button>` : ""}
                       </div>
                     </div>`
@@ -31027,6 +31028,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
     document.querySelectorAll<HTMLButtonElement>("[data-direct-retry-msg-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (btn.dataset.confirmResend === "yes" &&
+            !window.confirm(t("Dot 可能已经执行了这条消息。确认要再次发送吗？"))) return;
         const msgId = btn.dataset.directRetryMsgId ?? "";
         if (!msgId) return;
         void runCueStageAction(async () => {

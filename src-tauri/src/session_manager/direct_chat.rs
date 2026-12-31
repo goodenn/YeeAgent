@@ -1,5 +1,24 @@
 use super::*;
 
+#[cfg(target_os = "ios")]
+async fn read_ios_cookie_with_retry<F, Fut>(muse: bool, mut read: F) -> Result<String, String>
+where F: FnMut() -> Fut, Fut: std::future::Future<Output = Result<String, String>> {
+  for delay in [0u64, 250, 650] {
+    if delay != 0 {
+      if !muse { break; }
+      tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    match read().await {
+      Ok(header) if !header.trim().is_empty() => return Ok(header),
+      Ok(_) => continue,
+      Err(reason) if muse && delay != 650 && (reason.contains("Profile not found") ||
+        reason.to_ascii_lowercase().contains("timed out")) => continue,
+      Err(reason) => return Err(reason),
+    }
+  }
+  Err("账号暂无有效登录凭据".to_string())
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ResolvedBrainTarget {
   Protocol {
@@ -702,20 +721,22 @@ impl SessionManager {
         .into_iter()
         .map(|u| u.to_string())
         .collect::<Vec<_>>();
-      let _guard = self.protocol_cookie_read_lock.lock().await;
-      // iOS: an empty store, paused profile or failed export is authoritative.
       #[cfg(target_os = "ios")]
       {
         self.invalidate_windows_protocol_cookie_cache(&base_account_key(key));
-        let specs = platform::mobile::export_profile_cookies(app, &key.uuid, spec.cookie_hosts(), urls).await?;
-        self.validate_ios_profile_key(key).await?;
-        let header = specs.into_iter().filter(|c| !c.name.trim().is_empty())
-          .map(|c| format!("{}={}", c.name.trim(), c.value)).collect::<Vec<_>>().join("; ");
-        if header.is_empty() { return Err("账号暂无有效登录凭据".to_string()); }
-        return Ok(header);
+        // Reopen the exact same persistent store. Never reuse stale cookies or repeat a send.
+        return read_ios_cookie_with_retry(key.provider_id.is_muse(), || async {
+          let _guard = self.protocol_cookie_read_lock.lock().await;
+          self.validate_ios_profile_key(key).await?;
+          let result = platform::mobile::export_profile_cookies(app, &key.uuid, spec.cookie_hosts(), urls.clone()).await;
+          self.validate_ios_profile_key(key).await?;
+          Ok(result?.into_iter().filter(|c| !c.name.trim().is_empty())
+            .map(|c| format!("{}={}", c.name.trim(), c.value)).collect::<Vec<_>>().join("; "))
+        }).await;
       }
       #[cfg(not(target_os = "ios"))]
       {
+      let _guard = self.protocol_cookie_read_lock.lock().await;
       let mut res = platform::mobile::export_profile_cookies(
         app,
         &key.uuid,
@@ -3943,10 +3964,19 @@ impl SessionManager {
         let locked = mgr.inner.lock().await;
         locked.app_data_dir.join("profiles").join(&key.uuid)
       };
-      let cookie_header = mgr
-        .read_protocol_cookie_header_for_key(&app_handle, &key)
-        .await
-        .unwrap_or_default();
+      let cookie_read = mgr.read_protocol_cookie_header_for_key(&app_handle, &key).await;
+      let muse_read_issue = if cfg!(target_os = "ios") && key.provider_id.is_muse() {
+        cookie_read.as_ref().err().map(|reason| {
+          if reason.contains("暂停") || reason.contains("paused") || reason.contains("清理") || reason.contains("冲突") {
+            "Muse 账号暂停或正在清理，消息未发送。请先检查当前账号状态。"
+          } else if reason.contains("暂无有效登录凭据") {
+            "Muse 暂未读到登录凭据，消息未发送。请打开此账号网页确认登录状态。"
+          } else {
+            "读取 Muse 账号资料失败，消息未发送。请稍后重试或打开网页检查。"
+          }
+        })
+      } else { None };
+      let cookie_header = cookie_read.unwrap_or_default();
       let has_dot_auth = key.provider_id.is_dot()
         && (crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
           || crate::protocol_dot::has_dot_auth_cookie(&cookie_header));
@@ -3965,7 +3995,7 @@ impl SessionManager {
         if let Ok(mut map) = mgr.direct_inflight_cancels.lock() {
           map.remove(&cancel_key);
         }
-        let hint = if key.provider_id.is_cue() {
+        let hint = if let Some(issue) = muse_read_issue { issue.to_string() } else if key.provider_id.is_cue() {
           "缺少 Cue 登录凭据，请重新授权".to_string()
         } else if key.provider_id.is_dot() {
           "请点击「打开系统浏览器登录」完成 OpenAI 授权".to_string()
@@ -3982,7 +4012,7 @@ impl SessionManager {
             &key.provider_id,
             &key.uuid,
             &assistant_msg_id,
-            GroupReplyStatus::NeedsAuth,
+            if muse_read_issue.is_some() { GroupReplyStatus::Error } else { GroupReplyStatus::NeedsAuth },
             None,
             Some(Some(hint)),
             None,

@@ -63,6 +63,20 @@ struct MuseLayoutTest {
     guard let value = appearance as? String, value.hasPrefix("rgb(25, 104, 88)|rgb(255, 0, 0)|"), value.hasSuffix("|6px"),
           !value.hasSuffix("|6px|6px") else { fatalError("Manager controls ignored preferences") }
     print("PASS WebKit computed accent and density")
+    let menuTest = """
+      (() => {
+        document.body.innerHTML='<div class="wx-mobile"><div class="yee-direct-ios"><div class="wx-mob-chat-header dot-header"><div class="cue-direct-actions"><details open class="yee-chat-menu"><summary class="wx-hdr-btn">...</summary><div class="yee-chat-tools"><button>搜索</button></div></details></div></div><div class="wx-mob-group-header"><button class="wx-hdr-btn icon-only">...</button></div></div></div>';
+        return ["light","dark"].every(theme=>{
+          document.documentElement.dataset.theme=theme;
+          const panel=getComputedStyle(document.querySelector('.yee-chat-tools'));
+          return panel.backgroundColor.startsWith('rgb(') && panel.opacity==='1' &&
+            [...document.querySelectorAll('.wx-hdr-btn')].every(btn=>getComputedStyle(btn).borderTopWidth==='0px' && btn.getBoundingClientRect().height>=44);
+        });
+      })()
+    """
+    let menuOK = try await web.evaluateJavaScript(menuTest)
+    guard menuOK as? Bool == true else { fatalError("Menu is translucent or trigger is boxed") }
+    print("PASS opaque light/dark menus and unboxed 44pt targets")
     host.orderOut(nil)
   }
 }

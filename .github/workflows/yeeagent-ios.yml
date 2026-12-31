@@ -88,6 +88,7 @@ jobs:
         timeout-minutes: 3
         run: |
           node scripts/test-ios-direct.mjs
+          python3 scripts/profile-test/ios-reads.py
           swiftc -parse-as-library -target arm64-apple-macos14.0 scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit
           /tmp/yee-layout
       - name: Check archive and produce hash

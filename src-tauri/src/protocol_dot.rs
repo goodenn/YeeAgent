@@ -1825,7 +1825,7 @@ fn extract_room_dot_reply_inner(
     let created_at_ms = parse_dot_item_created_at_ms(item);
     let mut item_media = extract_dot_item_media(item);
 
-    if let Some(raw_msgs) = item.get("raw_messages").and_then(|v| v.as_array()) {
+    if let Some(raw_msgs) = item.get("raw_messages").and_then(Value::as_array).filter(|rows| !rows.is_empty()) {
       if gen_in_progress {
         in_progress = true;
       }
@@ -2110,6 +2110,17 @@ async fn upload_dot_room_attachments(
   ProtocolOutcome::Ok(file_ids)
 }
 
+fn confirmed_dot_user_id(items: &[Value], meta: &DotFollowupMeta) -> Option<String> {
+  let mut ids = items.iter().filter(|item| {
+    let request = item.get("request_id").and_then(Value::as_str)
+      .or_else(|| item.get("idempotency_token").and_then(Value::as_str));
+    request == Some(meta.sent_req_id.as_str()) && is_dot_room_user(item, &meta.dot_member_user_ids)
+  }).filter_map(|item| non_empty_str(item.get("id")));
+  let id = ids.next()?;
+  if ids.any(|other| other != id) { return None; }
+  Some(id)
+}
+
 async fn send_and_receive_via_messaging_room(
   client: &reqwest::Client,
   proxy_url: Option<&Url>,
@@ -2177,10 +2188,12 @@ async fn send_and_receive_via_messaging_room(
   ));
   match submission {
     ProtocolOutcome::Ok(v) => {
-      sent_msg_id = non_empty_str(v.get("id"))
-        .or_else(|| non_empty_str(v.pointer("/message/id")))
+      sent_msg_id = non_empty_str(v.pointer("/message/id"))
+        .or_else(|| non_empty_str(v.pointer("/data/message/id")))
+        .or_else(|| non_empty_str(v.get("message_id")))
         .or_else(|| non_empty_str(v.pointer("/item/id")))
-        .or_else(|| non_empty_str(v.pointer("/data/id")));
+        .or_else(|| non_empty_str(v.pointer("/data/id")))
+        .or_else(|| non_empty_str(v.get("id")));
       receipt.sent_msg_id = sent_msg_id.clone();
       if let Some(checkpoint) = group_checkpoint {
         let _ = checkpoint(Some(receipt.clone())).await;
@@ -2194,7 +2207,7 @@ async fn send_and_receive_via_messaging_room(
         return ProtocolOutcome::FallbackWebView(err);
       }
       send_fallback_err = Some(err);
-      total_limit = Duration::from_secs(20);
+      total_limit = Duration::from_secs(35);
     }
     ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
   }
@@ -2295,10 +2308,7 @@ async fn send_and_receive_via_messaging_room(
     };
     failures = 0;
     if sent_msg_id.is_none() {
-      sent_msg_id = items.iter().find(|item| {
-        item.get("request_id").and_then(Value::as_str) == Some(req_id.as_str())
-          && is_dot_room_user(item, &receipt.dot_member_user_ids)
-      }).and_then(|item| non_empty_str(item.get("id")));
+      sent_msg_id = confirmed_dot_user_id(&items, &receipt);
       if sent_msg_id.is_none() { continue; }
       receipt.sent_msg_id = sent_msg_id.clone();
       if let Some(checkpoint) = group_checkpoint {
@@ -2311,7 +2321,7 @@ async fn send_and_receive_via_messaging_room(
     poll_iter = poll_iter.wrapping_add(1);
     let force_full_poll = await_media && last_media.is_empty() && poll_iter % 10 == 0;
     // Empty after-pages are normal during generation. Avoid a second GET every tick.
-    if after_query && ((items.is_empty() && (poll_iter == 1 || poll_iter % 4 == 0)) || force_full_poll) {
+    if after_query && ((last_pushed.is_empty() && last_media.is_empty() && (poll_iter == 1 || poll_iter % 4 == 0)) || force_full_poll) {
       if let Ok(ProtocolOutcome::Ok(v)) = tokio::time::timeout_at(
         tokio::time::Instant::from_std(deadline.min(Instant::now() + Duration::from_secs(12))), backend_api_json(
         read_client.as_ref().unwrap_or(client),
@@ -2328,6 +2338,10 @@ async fn send_and_receive_via_messaging_room(
           .and_then(|a| a.as_array())
           .cloned()
           .unwrap_or_default();
+        if let Some(exact) = confirmed_dot_user_id(&fallback_items, &receipt) {
+          sent_msg_id = Some(exact);
+          receipt.sent_msg_id = sent_msg_id.clone();
+        }
         if fallback_items.iter().any(|item| non_empty_str(item.get("id")) == sent_msg_id) {
           after_query = false;
           items = fallback_items;
@@ -2416,45 +2430,38 @@ async fn send_and_receive_via_messaging_room(
     }
   }
 
-  if await_media && last_media.is_empty() && sent_msg_id.is_some() {
+  // A stalled cursor or a dropped POST response may hide the final reply.
+  // Read the original room once, requiring a confirmed user boundary on this page.
+  if (last_pushed.is_empty() && last_media.is_empty()) || (await_media && last_media.is_empty()) {
+    let fresh = crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 10).ok();
     if let Ok(ProtocolOutcome::Ok(v)) = tokio::time::timeout(
-      Duration::from_secs(8),
-      backend_api_json(
-        client,
-        proxy_url,
-        session,
-        reqwest::Method::GET,
-        &format!("/messaging/rooms/{room_id}/messages?limit=20"),
-        None,
-      ),
-    )
-    .await
-    {
-      let fallback_items = v
-        .get("items")
-        .and_then(|a| a.as_array())
-        .cloned()
-        .unwrap_or_default();
-      if !fallback_items.is_empty() {
-        let snap = if group_checkpoint.is_some() {
-          extract_confirmed_room_reply(&fallback_items, &receipt, false)
-        } else {
-          extract_room_dot_reply(
-            &fallback_items,
-            sent_msg_id.as_deref(),
-            &req_id,
-            &receipt.dot_member_user_ids,
-            &receipt.baseline_msg_ids,
-          )
-        };
-        if !snap.text.is_empty() {
-          last_pushed = snap.text;
+      Duration::from_secs(10),
+      backend_api_json(fresh.as_ref().unwrap_or(client), proxy_url, session,
+        reqwest::Method::GET, &format!("/messaging/rooms/{room_id}/messages?limit=30"), None),
+    ).await {
+      if let Some(items) = v.get("items").and_then(Value::as_array) {
+        if let Some(exact) = confirmed_dot_user_id(items, &receipt) {
+          sent_msg_id = Some(exact);
+          receipt.sent_msg_id = sent_msg_id.clone();
         }
-        if !snap.media.is_empty() {
-          last_media = snap.media;
-        }
-        if !snap.messages.is_empty() {
-          last_remote_ids = snap.messages.into_iter().map(|m| m.id).collect();
+        if let Some(mid) = sent_msg_id.as_deref() {
+          if items.iter().any(|i| i.get("id").and_then(Value::as_str) == Some(mid)) {
+            let snap = extract_room_dot_reply_inner(items, Some(mid), &req_id,
+              &receipt.dot_member_user_ids, &receipt.baseline_msg_ids, Some(false));
+            if !snap.text.is_empty() || !snap.media.is_empty() {
+              if !snap.text.is_empty() { last_pushed = snap.text; }
+              if !snap.media.is_empty() { last_media = snap.media; }
+              last_remote_ids = snap.messages.into_iter().map(|m| m.id).collect();
+              still_generating = snap.in_progress;
+              failures = 0;
+              // A single snapshot at the deadline is partial unless the server marks it final.
+              if items.iter().any(|i| i.get("id").and_then(Value::as_str)
+                  .is_some_and(|id| last_remote_ids.iter().any(|known| known == id))
+                  && matches!(i.pointer("/generation/status").and_then(Value::as_str), Some("completed" | "finished"))) {
+                settled_polls = 2;
+              }
+            }
+          }
         }
       }
     }
@@ -2478,7 +2485,12 @@ async fn send_and_receive_via_messaging_room(
   if failures > 0 && sent_msg_id.is_some() {
     return ProtocolOutcome::FallbackWebView("Dot 已确认发送，但读取回复时连接中断。请检查原会话，未重复发送。".into());
   }
-  ProtocolOutcome::FallbackWebView("Dot 暂未确认回复，未自动重发。请先检查当前对话，避免重复发送。".to_string())
+  let hint = if sent_msg_id.is_some() {
+    "Dot 已确认发送，暂未读到回复。已补查原会话，请先核对，避免重复执行任务。"
+  } else {
+    "Dot 发送结果待确认。原会话未返回匹配的消息编号，未自动重发，请先核对。"
+  };
+  ProtocolOutcome::FallbackWebView(hint.to_string())
 }
 
 fn extract_confirmed_room_reply(

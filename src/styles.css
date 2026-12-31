@@ -21615,7 +21615,7 @@ html[data-theme="dark"] .pool-warn-hint {
 .yee-chat-menu summary::-webkit-details-marker {display:none}
 .yee-chat-tools {
   position:absolute;right:0;top:100%;width:max-content;max-width:80vw;padding:4px;
-  background:var(--wx-panel-bg);border:1px solid var(--glass-inner-border);border-radius:16px;
+  background:var(--yee-surface,#fff);border:1px solid var(--glass-inner-border);border-radius:16px;
   box-shadow:0 8px 28px rgb(0 0 0 / .14);overflow:hidden;
 }
 .yee-chat-tools button {
@@ -21676,4 +21676,23 @@ html[data-theme="dark"] .pool-warn-hint {
     background:color-mix(in srgb,var(--yee-surface) 88%,transparent);
     -webkit-backdrop-filter:blur(var(--glass-blur));backdrop-filter:blur(var(--glass-blur));
   }
+}
+
+/* Direct and group conversation headers share the same unboxed icon treatment. */
+:root[data-platform="ios"] .wx-mobile :is(.wx-mob-chat-header,.wx-mob-group-header,.wx-mob-hdr-ops)
+  :is(.wx-hdr-btn.icon-only,.yee-chat-menu > summary.wx-hdr-btn,#direct-topics-toggle-btn,#mobile-group-tools-toggle-btn) {
+  -webkit-appearance:none;appearance:none;border:0;background:transparent;box-shadow:none;
+  padding:0;min-width:44px;min-height:44px;border-radius:50%;color:var(--yee-ink);
+}
+:root[data-platform="ios"] .wx-mobile .yee-chat-menu[open] > summary.wx-hdr-btn,
+:root[data-platform="ios"] .wx-mobile .wx-mob-group-right .wx-hdr-btn.active {
+  color:var(--yee-accent);background:var(--wx-mob-hover);
+}
+:root[data-platform="ios"] .wx-mobile :is(.yee-chat-tools,.direct-topics-popover,.wx-mob-group-tools-drawer) {
+  background-color:var(--yee-surface,#fff);opacity:1;isolation:isolate;
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+:root[data-platform="ios"] .wx-mobile .yee-chat-tools {
+  top:calc(100% + 5px);z-index:10;max-height:calc(var(--ios-vv-height,100dvh) - 120px);
+  overflow-y:auto;overscroll-behavior:contain;
 }
