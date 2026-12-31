@@ -2,7 +2,7 @@ name: YeeAgent iOS (Community)
 on:
   workflow_dispatch:
   push:
-    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111']
+    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0112']
     paths-ignore: ['**.md']
 permissions:
   contents: read
@@ -50,6 +50,7 @@ jobs:
           printf '#[path="%s/src-tauri/src/dot_frames.rs"] mod frames;\n' "$PWD" >/tmp/dot_frames_test.rs
           rustc --edition 2021 --test /tmp/dot_frames_test.rs -o /tmp/yee-dot-test
           /tmp/yee-dot-test
+          node scripts/test-ios-direct.mjs
           node scripts/profile-test/muse-identity-tests.mjs
           node scripts/profile-test/v0101-regressions.mjs
           swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
