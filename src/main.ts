@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { installIosViewport } from "./iosViewport";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
@@ -4411,6 +4412,7 @@ const MODAL_INNER_SCROLL_SELECTORS = [
   ".note-preview-box",
   ".group-knowledge-body",
   ".settings-tab-body",
+  ".ios-account-fields",
   ".welfare-modal-scroll",
   ".acc-group-mgr-list",
 ];
@@ -11864,6 +11866,8 @@ async function setModal(
   } else {
     render();
   }
+  // Leave iOS sheets at their natural height until the user chooses a field.
+  if (snapshot?.platform === "ios" && ["add","rename","group","group-knowledge","settings"].includes(next.kind)) return;
   if (next.kind === "add" || next.kind === "rename") {
     const input = document.querySelector<HTMLInputElement>("#modal-alias-input");
     if (input) {
@@ -14765,8 +14769,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       );
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card">
+        <div class="modal-card${platform === "ios" ? " ios-account-sheet" : ""}">
           <div class="modal-title">${title}</div>
+          ${platform === "ios" ? '<div class="ios-account-fields">' : ""}
           ${creating && hasProExtensions() ? `
             <div class="settings-tabs" role="tablist" style="margin-bottom:10px;">
               <button class="settings-tab-btn${!isBatch ? " active" : ""}" type="button" data-add-mode="single" ${saving ? "disabled" : ""}>${tHtml("单个创建")}</button>
@@ -14956,6 +14961,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${pluginsBridge && !creating && currentAcc ? pluginsBridge.renderPluginFingerprintSection(targetProvider, saving) : ""}
           ${pluginsBridge ? pluginsBridge.renderPluginAccountSettingsSection({ targetProvider, saving, loading: Boolean(modal.pluginSettingsLoading), values: modal.pluginSettingsDraft ?? {}, secretConfigured: modal.pluginSecretConfigured ?? [], clearSecrets: modal.pluginClearSecrets ?? [], dynamicOptions: modal.pluginDynamicOptions }) : ""}
           ${modal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>` : ""}
+          ${platform === "ios" ? "</div>" : ""}
           <div class="modal-footer">
             ${!creating && currentAcc ? `<div class="modal-footer-left"><button id="modal-clear-data-btn" class="btn danger-outline" type="button" ${saving ? "disabled" : ""}>${modal.confirmClear ? t("确认清空？") : t("清空登录缓存")}</button><button class="btn danger-outline" data-provider-id="${escapeHtml(currentAcc.providerId)}" data-remove-uuid="${escapeHtml(currentAcc.uuid)}" type="button" ${saving ? "disabled" : ""}>${tHtml("移除账号")}</button></div>` : ""}
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
@@ -38421,7 +38427,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
         try {
-          activeEl.scrollIntoView({ block: "center", behavior: "nearest" as ScrollBehavior });
+          activeEl.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
         } catch {
           activeEl.scrollIntoView();
         }
@@ -38443,60 +38449,9 @@ async function bootstrap(): Promise<void> {
           scrollActiveMobileInputIntoView();
         }
       };
-    const syncIosViewport = () => {
-      if (document.documentElement.classList.contains("android-kb-open")) {
-        clearIosKbState();
-        return;
-      }
-      const vv = window.visualViewport;
-      if (!vv) return;
-      const activeEl = document.activeElement as HTMLElement | null;
-      const hasEditableFocus = Boolean(
-        activeEl &&
-          (activeEl.tagName === "INPUT" ||
-            activeEl.tagName === "TEXTAREA" ||
-            activeEl.isContentEditable)
-      );
-      const wasKbOpen = document.documentElement.classList.contains("ios-kb-open");
-      const keyboardVisible = hasEditableFocus && vv.height < window.innerHeight - 120;
-      if (keyboardVisible) {
-        const zoom = parseFloat(document.documentElement.style.zoom || "1") || 1;
-        document.documentElement.classList.add("ios-kb-open");
-        document.documentElement.style.setProperty(
-          "--ios-vv-height",
-          `${Math.round(vv.height / zoom)}px`
-        );
-        document.documentElement.style.setProperty(
-          "--ios-vv-top",
-          `${Math.max(0, Math.round(vv.offsetTop / zoom))}px`
-        );
-        if (!wasKbOpen) {
-          scrollActiveMobileInputIntoView();
-        }
-      } else {
-        clearIosKbState();
-      }
-    };
-    const handleRotateOrResize = () => {
-      window.scrollTo(0, 0);
-      syncIosViewport();
-    };
-    syncIosViewport();
-    window.visualViewport?.addEventListener("resize", syncIosViewport);
-    window.visualViewport?.addEventListener("scroll", syncIosViewport);
-    window.addEventListener("resize", handleRotateOrResize);
-    window.addEventListener("pageshow", handleRotateOrResize);
-    window.addEventListener("orientationchange", () => {
-      handleRotateOrResize();
-      window.setTimeout(handleRotateOrResize, 120);
-      window.setTimeout(handleRotateOrResize, 350);
-    });
-    document.addEventListener("focusin", () => {
-      window.setTimeout(syncIosViewport, 80);
-    });
-    document.addEventListener("focusout", () => {
-      window.setTimeout(handleRotateOrResize, 60);
-    });
+    if (snapshot.platform === "ios") {
+      installIosViewport(scrollActiveMobileInputIntoView);
+    }
   }
   clearUnreadForActiveSelection(snapshot);
   if (!isMobilePlatform(snapshot.platform)) {

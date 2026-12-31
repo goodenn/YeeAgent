@@ -40,7 +40,7 @@ fi
 mkdir -p "$LIB_DST_DIR"
 cp -f "$LIB_SRC" "$LIB_DST_DIR/libapp.a"
 
-python3 - "$ROOT_DIR/src-tauri/gen/apple/project.yml" "$ROOT_DIR/src-tauri/tauri.conf.json" <<'PY'
+python3 - "$ROOT_DIR/src-tauri/gen/apple/project.yml" "$ROOT_DIR/src-tauri/tauri.ios.conf.json" <<'PY'
 import json
 import pathlib
 import re

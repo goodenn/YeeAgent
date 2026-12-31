@@ -21300,3 +21300,56 @@ html[data-theme="dark"] .pool-warn-hint {
 @media (prefers-reduced-motion:reduce) {
   .wx-mobile .inline-modal.animate-in .modal-card,.wx-mobile .mobile-nav-item {animation:none!important;transition:none!important}
 }
+
+/* 0.10.4 — iOS sheets live inside the visible portion of WKWebView. */
+:root[data-platform="ios"].ios-kb-open .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) {
+  top:var(--ios-vv-top,0px);
+  bottom:auto;
+  height:var(--ios-vv-height,100%);
+  padding: max(6px, env(safe-area-inset-top,0px)) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);
+}
+:root[data-platform="ios"].ios-kb-open .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card {
+  max-height:100%;
+  min-height:0;
+  overflow-y:auto;
+  padding-bottom:10px;
+  scroll-padding-block:12px;
+}
+:root[data-platform="ios"] .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card > :is(input,select,textarea,label,.modal-title,.modal-footer,.proxy-input-row,.cookie-import-section) {
+  flex-shrink:0;
+}
+:root[data-platform="ios"] .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card.ios-account-sheet {
+  overflow:hidden;
+}
+.ios-account-fields {
+  display:flex;
+  flex-direction:column;
+  gap:11px;
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  margin-inline:-6px;
+  padding:5px 6px;
+  scroll-padding-block:10px;
+}
+.ios-account-fields > * {flex-shrink:0}
+.ios-account-sheet .modal-footer-left {flex-wrap:wrap;max-width:100%}
+.ios-account-sheet .modal-footer {align-items:center}
+:root[data-platform="ios"].ios-kb-open .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .settings-tab-body {
+  flex:1 1 auto;
+  min-height:90px;
+  scroll-padding-block:10px;
+}
+:root[data-platform="ios"].ios-kb-short .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card {
+  overflow-y:auto;
+  padding-top:12px;
+}
+:root[data-platform="ios"].ios-kb-short .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card::before {display:none}
+:root.ios-kb-short .wx-mobile .ios-account-fields, :root.ios-kb-short .wx-mobile .modal-card .settings-tab-body {
+  flex:none;
+  overflow:visible;
+  max-height:none;
+}
+:root.ios-kb-open .wx-mobile .mobile-bottom-nav {display:none}
+:root.ios-kb-open .wx-mobile .mobile-im-scroll {padding-bottom:12px}
+:root.ios-kb-open .wx-mobile .group-composer {padding-bottom:8px}
