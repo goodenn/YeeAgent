@@ -56,7 +56,7 @@ const DESKTOP_RIGHT_DRAWER_WIDTH: f64 = 258.0;
 #[cfg(windows)]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 2;
 #[cfg(all(desktop, not(windows)))]
-const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
+const GROUP_MAX_CONCURRENT_WORKERS: usize = 4;
 #[cfg(desktop)]
 const MAX_CONCURRENT_PREWARMS: usize = 3;
 
@@ -258,11 +258,11 @@ struct ActiveSessionSlot {
 
 #[cfg_attr(not(desktop), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AccountQuotaEval {
-  depleted: bool,
-  sticky_ok: bool,
-  tier: u8,
-  effective_used_pct: u8,
+pub(crate) struct AccountQuotaEval {
+  pub(crate) depleted: bool,
+  pub(crate) sticky_ok: bool,
+  pub(crate) tier: u8,
+  pub(crate) effective_used_pct: u8,
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
@@ -280,7 +280,7 @@ fn is_quota_value_low(val: &str) -> bool {
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
-fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
+pub(crate) fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
   if let Some(d) = &acc.quota_detail {
     let plan_used = d.plan_used_percent.map(|p| p.min(100));
     let plan_val = d.plan_value.as_str();
@@ -1216,6 +1216,7 @@ pub struct SessionManager {
   pub(crate) im_channels: Arc<crate::im_channel::ImChannelRuntime>,
   self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
   group_stop_versions: std::sync::Mutex<HashMap<String, u64>>,
+  group_stop_notifiers: std::sync::Mutex<HashMap<String, tokio::sync::watch::Sender<u64>>>,
   in_flight_protocol_muse: std::sync::Mutex<HashMap<AccountKey, usize>>,
   pub(crate) inner: Mutex<InnerState>,
 }
@@ -1282,7 +1283,15 @@ impl SessionManager {
       }
     }
     crate::providers::sync_custom_providers(&loaded.store.custom_providers);
+    crate::extensions::reload_and_sync_plugins(&app_data_dir);
     for acc in &mut loaded.store.accounts {
+      if (acc.provider_id.is_dot()
+        || crate::agent_backend::is_plugin_protocol_capable(&acc.provider_id))
+        && !acc.lightweight_chat
+      {
+        acc.lightweight_chat = true;
+        startup_store_dirty = true;
+      }
       if acc.provider_id.is_dot() && !acc.lightweight_chat {
         acc.lightweight_chat = true;
         startup_store_dirty = true;
@@ -1400,6 +1409,7 @@ impl SessionManager {
       im_channels,
       self_hosted_rt,
       group_stop_versions: std::sync::Mutex::new(HashMap::new()),
+      group_stop_notifiers: std::sync::Mutex::new(HashMap::new()),
       in_flight_protocol_muse: std::sync::Mutex::new(HashMap::new()),
       inner: Mutex::new(InnerState {
         storage: loaded.storage,
@@ -1478,13 +1488,42 @@ impl SessionManager {
   }
 
   pub(super) fn bump_group_stop_version(&self, group_id: &str) -> u64 {
-    let mut map = self
-      .group_stop_versions
+    let next = {
+      let mut map = self
+        .group_stop_versions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+      let next = map.get(group_id).copied().unwrap_or(0).saturating_add(1);
+      map.insert(group_id.to_string(), next);
+      next
+    };
+    let mut notifiers = self
+      .group_stop_notifiers
       .lock()
       .unwrap_or_else(|e| e.into_inner());
-    let next = map.get(group_id).copied().unwrap_or(0).saturating_add(1);
-    map.insert(group_id.to_string(), next);
+    match notifiers.get(group_id) {
+      Some(tx) => {
+        let _ = tx.send(next);
+      }
+      None => {
+        let (tx, _) = tokio::sync::watch::channel(next);
+        notifiers.insert(group_id.to_string(), tx);
+      }
+    }
     next
+  }
+
+  pub(super) fn subscribe_group_stop(&self, group_id: &str) -> tokio::sync::watch::Receiver<u64> {
+    let cur = self.group_stop_version(group_id);
+    let mut notifiers = self
+      .group_stop_notifiers
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
+    let tx = notifiers
+      .entry(group_id.to_string())
+      .or_insert_with(|| tokio::sync::watch::channel(cur).0);
+    let rx = tx.subscribe();
+    rx
   }
 
   pub(crate) async fn acquire_account_protocol_channel(
@@ -2807,6 +2846,9 @@ impl SessionManager {
     let warm_accounts = Vec::new();
 
     let mut providers = all_provider_infos();
+    for p in &mut providers {
+      if locked.store.settings.provider_hidden(p.id.as_str()) { p.enabled = false; }
+    }
     if !locked.store.settings.provider_order.is_empty() {
       let rank: HashMap<&str, usize> = locked
         .store
@@ -2831,6 +2873,10 @@ impl SessionManager {
     static SNAPSHOT_STATE_VERSION: std::sync::atomic::AtomicU64 =
       std::sync::atomic::AtomicU64::new(1);
 
+    let mut settings_snap = locked.store.settings.clone();
+    settings_snap.webdav.last_sync_status =
+      crate::self_hosted_sync::sanitize_sync_error_message(&settings_snap.webdav.last_sync_status);
+
     ManagerSnapshot {
       state_version: SNAPSHOT_STATE_VERSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
       platform: current_platform_name(),
@@ -2845,7 +2891,7 @@ impl SessionManager {
       conflicts: locked.conflicts.clone(),
       notice: locked.notice.clone(),
       modal_active: locked.modal_active,
-      settings: locked.store.settings.clone(),
+      settings: settings_snap,
       global_shortcut_active: locked.global_shortcut_active,
       global_shortcut_error: locked.global_shortcut_error.clone(),
       group_chats: locked.store.group_chats.clone(),
@@ -3617,7 +3663,7 @@ impl SessionManager {
       let mgr_gemini = Arc::clone(self);
       let app_gemini = app.clone();
       tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(540));
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(480));
         interval.tick().await;
         loop {
           interval.tick().await;
@@ -3801,7 +3847,7 @@ impl SessionManager {
     }
 
     for key in keys {
-      let deleted = self.delete_profile_for_key(app, &key.uuid).await;
+      let deleted = self.delete_profile_for_key_inner(app, &key, true).await;
       if deleted.is_ok() {
         let mut locked = self.inner.lock().await;
         locked.store.pending_cleanup.retain(|k| k != &key);
@@ -3810,7 +3856,17 @@ impl SessionManager {
     }
   }
 
-  async fn delete_profile_for_key(&self, app: &AppHandle, uuid_str: &str) -> Result<(), String> {
+  async fn delete_profile_for_key_inner(
+    &self,
+    app: &AppHandle,
+    key: &AccountKey,
+    clear_plugin_credentials: bool,
+  ) -> Result<(), String> {
+    let uuid_str = key.uuid.as_str();
+    if key.provider_id.is_plugin() {
+      let dir = self.app_data_dir().await;
+      crate::extensions::clear_plugin_account_kv(&dir, &key.provider_id, uuid_str, clear_plugin_credentials)?;
+    }
     #[cfg(desktop)]
     {
       let app_data_dir = {
@@ -4777,6 +4833,22 @@ impl SessionManager {
     Self::apply_desktop_layout_locked(app, &locked);
   }
 
+  fn is_gemini_keepalive_target(provider_id: &ProviderId) -> bool {
+    if provider_id.is_gemini() {
+      return true;
+    }
+    if !provider_id.is_plugin() {
+      return false;
+    }
+    resolve_provider(provider_id).is_some_and(|spec| {
+      spec.info.entry_url.to_ascii_lowercase().contains("gemini.google.com")
+        || spec
+          .allowed_hosts
+          .iter()
+          .any(|h| h.eq_ignore_ascii_case("gemini.google.com"))
+    })
+  }
+
   pub(super) async fn run_gemini_keepalive_tick(self: &Arc<Self>, app: &AppHandle) {
     let targets: Vec<(AccountKey, Option<Url>, PathBuf)> = {
       let locked = self.inner.lock().await;
@@ -4785,7 +4857,7 @@ impl SessionManager {
         .accounts
         .iter()
         .filter(|a| {
-          a.provider_id.is_gemini()
+          Self::is_gemini_keepalive_target(&a.provider_id)
             && a.auth_state == AuthState::Authenticated
             && !crate::protocol_gemini::is_keepalive_paused(&a.uuid)
         })
@@ -4813,6 +4885,7 @@ impl SessionManager {
       let Ok(cookie_header) = self.read_protocol_cookie_header_for_key(app, &key).await else {
         continue;
       };
+      let is_plugin = key.provider_id.is_plugin();
       let outcome = crate::protocol_gemini::keepalive_rotate_once(
         &profile_dir,
         &key.uuid,
@@ -4822,9 +4895,11 @@ impl SessionManager {
       .await;
       match outcome {
         crate::protocol_gemini::GeminiRotateOutcome::AuthFailed(_) => {
-          self
-            .apply_logged_out_state_with_reason(app, key, 0, "gemini_keepalive_auth_failed")
-            .await;
+          if !is_plugin {
+            self
+              .apply_logged_out_state_with_reason(app, key, 0, "gemini_keepalive_auth_failed")
+              .await;
+          }
         }
         crate::protocol_gemini::GeminiRotateOutcome::TransientError(err) => {
           let mut locked = self.inner.lock().await;
@@ -4833,8 +4908,34 @@ impl SessionManager {
           drop(locked);
           self.emit_snapshot(app, &snap);
         }
-        crate::protocol_gemini::GeminiRotateOutcome::Rotated(_)
-        | crate::protocol_gemini::GeminiRotateOutcome::Unchanged => {
+        crate::protocol_gemini::GeminiRotateOutcome::Rotated(new_1psidts) => {
+          if is_plugin {
+            let merged =
+              crate::protocol_gemini::merge_rotated_cookie_header(&cookie_header, &new_1psidts);
+            let _ = self
+              .upsert_rotated_cookie_quiet(
+                app,
+                &key,
+                "__Secure-1PSIDTS",
+                &new_1psidts,
+                ".google.com",
+                &merged,
+              )
+              .await;
+          }
+          let mut locked = self.inner.lock().await;
+          let should_clear = locked
+            .account_page_errors
+            .get(&key)
+            .is_some_and(|e| e.starts_with("proxy:"));
+          if should_clear {
+            locked.account_page_errors.remove(&key);
+            let snap = Self::snapshot_from_locked(&locked);
+            drop(locked);
+            self.emit_snapshot(app, &snap);
+          }
+        }
+        crate::protocol_gemini::GeminiRotateOutcome::Unchanged => {
           let mut locked = self.inner.lock().await;
           let should_clear = locked
             .account_page_errors
@@ -4850,6 +4951,72 @@ impl SessionManager {
         crate::protocol_gemini::GeminiRotateOutcome::RateLimited => {}
       }
     }
+  }
+
+  pub async fn get_account_record(
+    &self,
+    provider_id: &ProviderId,
+    uuid: &str,
+  ) -> Option<AccountRecord> {
+    let locked = self.inner.lock().await;
+    locked
+      .store
+      .accounts
+      .iter()
+      .find(|a| &a.provider_id == provider_id && a.uuid == uuid)
+      .cloned()
+  }
+
+  #[cfg_attr(not(all(has_local_extensions, feature = "pro-plugins")), allow(dead_code))]
+  pub(crate) async fn set_notice_and_emit(&self, app: &AppHandle, msg: String) {
+    self.inner.lock().await.notice = Some(msg);
+    self.emit_current_snapshot(app).await;
+  }
+
+  #[cfg_attr(not(all(has_local_extensions, feature = "pro-plugins")), allow(dead_code))]
+  pub(crate) async fn broadcast_after_plugin_change(&self, app: &AppHandle) {
+    #[cfg(desktop)]
+    let mut closed_warm_entries = Vec::new();
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      #[cfg(desktop)]
+      {
+        let stale_keys: Vec<AccountKey> = locked
+          .warm_pool
+          .keys()
+          .filter(|k| {
+            k.provider_id.is_plugin()
+              && !resolve_provider(&k.provider_id).is_some_and(|s| s.info.enabled)
+          })
+          .cloned()
+          .collect();
+        for key in stale_keys {
+          if let Some(entry) = locked.warm_pool.remove(&key) {
+            closed_warm_entries.push(entry);
+          }
+        }
+      }
+      if let Some(ref key) = locked.active_slot.as_ref().map(|s| s.account_key.clone()) {
+        if key.provider_id.is_plugin()
+          && !resolve_provider(&key.provider_id).is_some_and(|s| s.info.enabled)
+        {
+          locked.active_slot = None;
+        }
+      }
+      if !resolve_provider(&locked.selected_provider_id).is_some_and(|s| s.info.enabled) {
+        locked.selected_provider_id = ProviderId::muse();
+      }
+      #[cfg(desktop)]
+      if !closed_warm_entries.is_empty() {
+        Self::apply_desktop_layout_locked(app, &locked);
+      }
+      Self::snapshot_from_locked(&locked)
+    };
+    #[cfg(desktop)]
+    for entry in closed_warm_entries {
+      Self::close_warm_entry(app, entry);
+    }
+    self.emit_snapshot(app, &snap);
   }
 
   pub fn start_observability_loop(self: &Arc<Self>) {
@@ -5048,4 +5215,5 @@ struct DesktopProbeResult {
   quota_detail: Option<QuotaDetail>,
   pending_hotkey: Option<u8>,
   video_limit_hit: bool,
+  video_limit_reason: Option<String>,
 }

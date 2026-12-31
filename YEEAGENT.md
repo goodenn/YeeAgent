@@ -56,3 +56,10 @@ IndexedDB remain B. Try the fixture's HTTP 403/429; verify no credential export 
 and check the user-visible pause. Exercise a delayed callback and close/reopen on the phone.
 CI tests the pure safety policy and macOS WebKit A/B storage against the loopback fixture; it
 does not substitute for iOS 17.0 hardware tests or prove all provider-specific response handling.
+
+## YeeAgent 0.10.0
+Based on public upstream v0.10.0 (1b93ba5f7ccfaf2ddbdcc0418fa55d42761774b8), merged with prior YeeAgent privacy and branding changes. Retains the same bundle ID and iOS 17.0 target. No upstream sponsor, welfare, official update, telemetry, or private extension configuration.
+- Muse only records explicit identity fields from authenticated same-origin account responses. No chat-body or typed-login email is treated as verified; if there is no reliable email, the profile is labelled 已登录账号 (user can rename it).
+- Settings > 平台管理 controls local visibility for supported providers without deleting account data. Unsupported Instinct and Grok remain hidden and unavailable. A hidden platform cannot be selected or used to add accounts through the native manager; iOS protocol cookie reads are blocked.
+- iOS does not automatically select another Muse account after provider limits or quota conditions.
+- Actual iPhone upgrade and Muse account email extraction depend on the provider returning data and remain device verification tasks.

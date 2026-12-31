@@ -1,3 +1,4 @@
+mod agent_backend;
 #[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
@@ -644,6 +645,23 @@ async fn clear_direct_chat(
 }
 
 #[tauri::command]
+async fn switch_plugin_direct_mode_topic(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+  mode: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换对话模式".to_string());
+  }
+  mgr
+    .switch_plugin_direct_mode_topic(&app, &provider_id, &uuid, &mode)
+    .await
+}
+
+#[tauri::command]
 async fn cancel_direct_message(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -746,6 +764,12 @@ async fn reorder_accounts(
     return Err("仅账号管理页可以调整账号顺序".to_string());
   }
   mgr.reorder_accounts(&provider_id, ordered_uuids).await
+}
+
+#[tauri::command]
+async fn set_provider_visibility(mgr: State<'_, Arc<SessionManager>>, webview: tauri::Webview, provider_id: String, visible: bool) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" { return Err("仅账号管理页可调整平台显示".to_string()); }
+  mgr.set_provider_visibility(&provider_id, visible).await
 }
 
 #[tauri::command]
@@ -3473,6 +3497,62 @@ async fn sync_group_message_reply(
 }
 
 #[tauri::command]
+async fn delete_group_message(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: String,
+  msg_id: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以删除群聊消息".to_string());
+  }
+  mgr.delete_group_message(&app, group_id, msg_id).await
+}
+
+#[tauri::command]
+async fn edit_and_resend_group_message(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: String,
+  msg_id: String,
+  new_content: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以编辑重发群聊消息".to_string());
+  }
+  mgr.edit_and_resend_group_message(&app, group_id, msg_id, new_content).await
+}
+
+#[tauri::command]
+async fn search_group_messages(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: String,
+  query: String,
+  limit: Option<usize>,
+) -> Result<Vec<crate::storage::GroupChatMessage>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可执行该操作".to_string());
+  }
+  mgr.search_group_messages(group_id, query, limit).await
+}
+
+#[tauri::command]
+async fn reconcile_group_unconfirmed_messages(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: Option<String>,
+) -> Result<usize, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可执行该操作".to_string());
+  }
+  mgr.reconcile_group_unconfirmed_messages(&app, group_id).await
+}
+
+#[tauri::command]
 async fn clear_group_messages(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
@@ -4658,6 +4738,7 @@ pub fn run() {
       send_direct_message,
       resolve_direct_approval,
       clear_direct_chat,
+      switch_plugin_direct_mode_topic,
       cancel_direct_message,
       retry_direct_message,
       export_chat_markdown,
@@ -4669,6 +4750,7 @@ pub fn run() {
       batch_set_account_group,
       rename_account_group,
       reorder_providers,
+      set_provider_visibility,
       reorder_group_chats,
       reload_account,
       clear_account_data,
@@ -4723,6 +4805,10 @@ pub fn run() {
       stage_dropped_attachment_chunk,
       apply_studio_workflow_from_chat,
       sync_group_message_reply,
+      delete_group_message,
+      edit_and_resend_group_message,
+      search_group_messages,
+      reconcile_group_unconfirmed_messages,
       clear_group_messages,
       start_group_new_topic,
       update_group_knowledge,

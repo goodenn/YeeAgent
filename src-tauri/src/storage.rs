@@ -840,6 +840,8 @@ pub struct AppSettings {
   pub local_gateway: LocalGatewayConfig,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
+  #[serde(default = "default_hidden_provider_ids")]
+  pub hidden_provider_ids: Vec<String>,
   #[serde(default = "default_translation_engine")]
   pub translation_engine: String,
   #[serde(default = "default_translation_target_lang")]
@@ -862,6 +864,16 @@ pub struct AppSettings {
   pub muse_video_max_switches: u8,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub user_avatar_url: Option<String>,
+}
+
+fn default_hidden_provider_ids() -> Vec<String> {
+  vec!["instinct".to_string(), "grok".to_string()]
+}
+
+impl AppSettings {
+  pub fn provider_hidden(&self, id: &str) -> bool {
+    matches!(id, "instinct" | "grok") || self.hidden_provider_ids.iter().any(|p| p == id)
+  }
 }
 
 impl Default for AppSettings {
@@ -898,6 +910,7 @@ impl Default for AppSettings {
       local_mcp: LocalMcpServerConfig::default(),
       local_gateway: LocalGatewayConfig::default(),
       provider_order: Vec::new(),
+      hidden_provider_ids: default_hidden_provider_ids(),
       translation_engine: default_translation_engine(),
       translation_target_lang: default_translation_target_lang(),
       translation_secondary_lang: default_translation_secondary_lang(),
@@ -965,6 +978,8 @@ pub struct SubscriptionNode {
   pub outbound: serde_json::Value,
   #[serde(default = "default_sub_node_enabled")]
   pub enabled: bool,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub dns_servers: Vec<String>,
 }
 
 fn default_proxy_pool_bypass_tun() -> bool {
@@ -994,6 +1009,21 @@ pub struct ProxyPool {
   pub dynamic_rotating: bool,
   #[serde(default)]
   pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedPluginRef {
+  pub id: String,
+  pub version: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub source_url: Option<String>,
+  #[serde(default = "default_synced_plugin_enabled")]
+  pub enabled: bool,
+}
+
+fn default_synced_plugin_enabled() -> bool {
+  true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1128,6 +1158,7 @@ pub enum GroupReplyStatus {
   Queued,
   Sending,
   Streaming,
+  Reconciling,
   WaitingApproval,
   #[default]
   Done,
@@ -1989,8 +2020,21 @@ pub fn format_cue_role_uuid(account_uuid: &str, agent_uid: &str) -> String {
   format!("{}#{}", account_uuid.trim(), agent_uid.trim())
 }
 
+pub fn plugin_mode_from_key(key: &AccountKey) -> Option<&str> {
+  if !key.provider_id.is_plugin() {
+    return None;
+  }
+  let (_, mode_part) = key.uuid.split_once('#')?;
+  let clean = mode_part.trim();
+  if clean.is_empty() {
+    None
+  } else {
+    Some(clean)
+  }
+}
+
 pub fn base_account_key(key: &AccountKey) -> AccountKey {
-  if key.provider_id.is_cue() {
+  if key.provider_id.is_cue() || key.provider_id.is_plugin() {
     if let Some((base_uuid, _)) = parse_cue_role_uuid(&key.uuid) {
       return AccountKey {
         provider_id: key.provider_id.clone(),
@@ -2195,7 +2239,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         None if is_legacy => ProviderId::muse(),
         None => return Err("新版配置账号缺少 providerId".to_string()),
       };
-      if !provider_id.is_builtin() && !valid_custom_ids.contains(provider_id.as_str()) {
+      if !provider_id.is_builtin() && !provider_id.is_plugin() && !valid_custom_ids.contains(provider_id.as_str()) {
         dirty = true;
         continue;
       }
@@ -2269,7 +2313,10 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| item_obj.get("cookie_session_only"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-      let lightweight_chat = if provider_id.is_dot() || provider_id.is_gemini() {
+      let lightweight_chat = if provider_id.is_dot()
+        || provider_id.is_gemini()
+        || crate::agent_backend::is_plugin_protocol_capable(&provider_id)
+      {
         true
       } else {
         item_obj
@@ -3012,6 +3059,11 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         }
       }
     }
+    if let Some(hidden_arr) = settings_obj.get("hiddenProviderIds").or_else(|| settings_obj.get("hidden_provider_ids")).and_then(|v| v.as_array()) {
+      settings.hidden_provider_ids = hidden_arr.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s.len() <= 128).collect();
+      settings.hidden_provider_ids.sort();
+      settings.hidden_provider_ids.dedup();
+    }
     if let Some(order_arr) = settings_obj
       .get("providerOrder")
       .or_else(|| settings_obj.get("provider_order"))
@@ -3298,10 +3350,14 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
             .get("task")
             .and_then(|value| serde_json::from_value::<Box<GroupReplyTask>>(value.clone()).ok());
           let status = match raw_status {
-            GroupReplyStatus::Queued | GroupReplyStatus::Sending | GroupReplyStatus::Streaming => {
+            GroupReplyStatus::Queued
+            | GroupReplyStatus::Sending
+            | GroupReplyStatus::Streaming
+            | GroupReplyStatus::Reconciling => {
               dirty = true;
               if let Some(task) = task.as_mut() {
-                task.submission_unconfirmed |= raw_status == GroupReplyStatus::Streaming;
+                task.submission_unconfirmed |=
+                  matches!(raw_status, GroupReplyStatus::Streaming | GroupReplyStatus::Reconciling);
                 error.get_or_insert_with(|| "上次应用退出时未完成生成".to_string());
                 GroupReplyStatus::Error
               } else if content.trim().is_empty() {
@@ -4521,6 +4577,19 @@ mod tests {
       Some((base.to_string(), Some("agent_writer".to_string())))
     );
     assert!(parse_cue_role_uuid(&format!("{base}#")).is_none());
+
+    let plugin_pid = super::ProviderId::parse("plugin.community.gemini_pro").unwrap();
+    let plugin_chat_key = super::AccountKey {
+      provider_id: plugin_pid.clone(),
+      uuid: base.to_string(),
+    };
+    let plugin_agent_key = super::AccountKey {
+      provider_id: plugin_pid.clone(),
+      uuid: format!("{base}#agent"),
+    };
+    assert_eq!(super::plugin_mode_from_key(&plugin_chat_key), None);
+    assert_eq!(super::plugin_mode_from_key(&plugin_agent_key), Some("agent"));
+    assert_eq!(super::base_account_key(&plugin_agent_key), plugin_chat_key);
 
     let val = json!({
       "version": STORE_VERSION,

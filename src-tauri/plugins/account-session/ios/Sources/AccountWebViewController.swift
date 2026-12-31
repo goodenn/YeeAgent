@@ -2128,7 +2128,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           }
           self.confirmedEmail = detected
         }
-        let resolvedId = self.confirmedEmail ?? (email.contains("@") ? "" : email)
+        let resolvedId = self.confirmedEmail ?? (spec.providerId == "muse" || email.contains("@") ? "" : email)
         let avatar = dict["avatar"] as? String
         let quotaText = dict["quotaText"] as? String
         let quotaPct = (dict["quotaPct"] as? NSNumber)?.intValue
@@ -2189,12 +2189,33 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const markAuthInvalid = () => {
       authCheck.status = 'invalid';
       authCheck.checkedAt = Date.now();
+      window.__yeeagentVerifiedEmail = "";
       window.__maamQuota = null;
       window.__maamQuotaDetail = null;
       try {
         localStorage.removeItem('__maam_cached_quota__');
         localStorage.removeItem('__maam_cached_quota_detail_v2__');
       } catch (_) {}
+    };
+    // YeeAgent: only inspect explicit identity fields from an authenticated, same-origin account response.
+    // Never promote an email found in a conversation or a login form to verified identity.
+    const readMuseIdentity = (payload) => {
+      if (!payload || typeof payload !== 'object') return '';
+      const roots = [payload, payload.user, payload.account, payload.profile, payload.viewer,
+        payload.data, payload.data?.user, payload.data?.account, payload.data?.profile, payload.data?.viewer];
+      const candidates = new Set();
+      for (const node of roots) {
+        if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
+        for (const key of ['email', 'userEmail', 'user_email', 'primaryEmail', 'primary_email']) {
+          const value = node[key];
+          if (typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) candidates.add(value.trim().toLowerCase());
+        }
+      }
+      return candidates.size === 1 ? [...candidates][0] : '';
+    };
+    const acceptMuseIdentity = (payload) => {
+      const value = readMuseIdentity(payload);
+      if (value) window.__yeeagentVerifiedEmail = value;
     };
     const markAuthOk = () => {
       authCheck.status = 'ok';
@@ -2381,6 +2402,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             const ct = (res.headers && res.headers.get('content-type')) || '';
             const contentLen = parseInt((res.headers && res.headers.get('content-length')) || '0', 10) || 0;
             const skipBodyClone = !path || isUploadReq || res.bodyUsed || contentLen > 1048576 || UPLOAD_PATH_RE.test(path);
+            if (!skipBodyClone && initHost.endsWith('muse.ai') && parsedUrl.origin === location.origin && res.ok && (path === '/api/auth/check' || path === '/api/profile')) {
+              res.clone().json().then((payload) => {
+                if (path === '/api/auth/check' && payload?.ok !== true) return;
+                if (payload?.ok === false || payload?.authenticated === false) return;
+                acceptMuseIdentity(payload);
+              }).catch(() => {});
+            }
             if (!skipBodyClone && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('stream') && (ct.includes('json') || ct.includes('text'))) {
               res.clone().text().then(inspectText).catch(() => {});
             }
@@ -2400,10 +2428,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           if (r1 && (r1.status === 403 || r1.status === 429)) { window.__yeeagentRestricted = true; return; }
           if (r1 && r1.status === 401) { markAuthInvalid(); return; }
           if (r1 && r1.ok) {
-            const r2 = await origFetch.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store' });
+            const r2 = await origFetch.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: '{}' });
             if (r2 && (r2.status === 403 || r2.status === 429)) { window.__yeeagentRestricted = true; return; }
             if (r2 && r2.status === 401) { markAuthInvalid(); return; }
-            if (r2 && r2.ok) { const auth = await r2.clone().json().catch(() => null); const email = auth?.user?.email || auth?.email; if (typeof email === 'string') window.__yeeagentVerifiedEmail = email; markAuthOk(); return; }
+            if (r2 && r2.ok) { const auth = await r2.clone().json().catch(() => null); if (auth?.ok === true) { acceptMuseIdentity(auth); markAuthOk(); return; } if (auth?.ok === false) { markAuthInvalid(); return; } }
           }
         } else if (initHost.endsWith('hark.com')) {
           const r = await origFetch.call(window, '/api/profile', { credentials: 'include', cache: 'no-store' });
