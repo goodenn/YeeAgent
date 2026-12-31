@@ -21027,7 +21027,7 @@ html[data-theme="dark"] .pool-warn-hint {
 }
 
 /* YeeAgent: restrained, native-inspired mobile workspace. */
-:root .wx-mobile {
+:root .wx-mobile, :root dialog.yee-discard {
   --yee-surface: #ffffff;
   --yee-ink:#18181B;
   --yee-secondary:#52525B;
@@ -21049,7 +21049,7 @@ html[data-theme="dark"] .pool-warn-hint {
   --wx-mob-bubble-user: var(--wx-mob-active);
   background: var(--yee-background);
 }
-:root[data-theme="dark"] .wx-mobile {
+:root[data-theme="dark"] .wx-mobile, :root[data-theme="dark"] dialog.yee-discard {
   --yee-surface: #232326;
   --yee-ink:#F3F3F3;
   --yee-secondary:#C2C2C8;
@@ -21455,3 +21455,20 @@ html[data-theme="dark"] .pool-warn-hint {
     flex:1 1 145px
   }
 }
+
+/* Mobile confirmation is outside #app so a background refresh cannot erase it. */
+:root dialog.yee-discard {
+  width:min(320px,calc(100% - 40px)); padding:20px 16px 16px; border:1px solid var(--yee-line);
+  background:var(--yee-surface); color:var(--yee-ink); border-radius:14px; margin:auto;
+}
+.yee-discard::backdrop {background:rgba(0,0,0,.38)}
+.yee-discard h2 {font-size:17px; margin:0 0 18px;text-align:center}
+.yee-discard form {display:grid; grid-template-columns:1fr 1fr;gap:8px}
+.yee-discard button {font:inherit;font-size:15px;min-height:44px;background:var(--yee-background);border:0;border-radius:8px;color:inherit}
+.yee-discard button[value="discard"] {color:var(--yee-danger)}
+.wx-mobile .modal-card .modal-close-x {position:relative;flex-shrink:0}
+.wx-mobile .modal-card .modal-close-x::after {content:"";position:absolute;inset:-8px}
+.wx-mobile .mobile-search-bar .mini-link-btn {min-width:44px;min-height:36px}
+/* Keep backdrop taps clickable even on WebKit's non-interactive elements. */
+.wx-mobile .inline-modal:not(.direct-fullscreen-overlay) {cursor:pointer}
+.wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card {cursor:auto}

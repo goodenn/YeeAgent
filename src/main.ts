@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { allowDiscard, cancelDiscardPrompt, installMobileSheets } from "./mobileSheets";
 import { installIosViewport } from "./iosViewport";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -3295,7 +3296,7 @@ let busy = false;
 let viewMode: "provider" | "groups" = "provider";
 let mobileGroupListOpen = false;
 type MobileTab = "messages" | "contacts" | "me";
-let mobileTab: MobileTab = "contacts";
+let mobileTab: MobileTab = "messages";
 let mobileQuickMenuOpen = false;
 let mobileContactQuery = "";
 let mobileMessagesQuery = "";
@@ -11230,7 +11231,8 @@ function saveScrollPosition(preserveModalScroll = true): void {
   }
   const mobileScrollEl = document.querySelector<HTMLElement>(".mobile-im-scroll");
   if (mobileScrollEl) {
-    scrollOffsets[`mobile:${mobileTab}`] = mobileScrollEl.scrollTop;
+    const rendered = mobileScrollEl.closest<HTMLElement>("[data-rendered-tab]")?.dataset.renderedTab;
+    if (rendered) scrollOffsets[`mobile:${rendered}`] = mobileScrollEl.scrollTop;
   }
   const desktopScrollEl = document.querySelector<HTMLElement>(".wx-list-scroll");
   if (desktopScrollEl) {
@@ -11550,24 +11552,16 @@ async function runApplyFrontendHotUpdate(): Promise<void> {
 function isModalCloseBlocked(m: ModalMode): boolean {
   if (pluginsBridge?.isPluginsModalBusy()) return true;
   if (m.kind === "none") return false;
+  if ("saving" in m && m.saving) return true;
+  if ("fetchingModels" in m && m.fetchingModels) return true;
+  if (m.kind === "proxy-pool") return Boolean(m.testing || m.subFetching || m.relaySaving);
+  if (m.kind === "dashboard") return Boolean(m.refreshingAll);
+  if ((m.kind === "add" || m.kind === "rename") && (m.proxyTesting || m.proxyRotating)) return true;
   if (m.kind === "update") {
     return updateState.installing || Boolean(updateState.result?.forceUpdateRequired);
   }
-  if (
-    m.kind === "add" ||
-    m.kind === "rename" ||
-    m.kind === "group" ||
-    m.kind === "group-knowledge" ||
-    m.kind === "brain" ||
-    m.kind === "external-agents" ||
-    m.kind === "custom-provider" ||
-    m.kind === "prompt-templates" ||
-    m.kind === "note-editor"
-  ) {
-    return Boolean(m.saving);
-  }
   if (m.kind === "settings") {
-    return Boolean(m.saving || m.bridgeSaving || m.imSaving || m.broadcastSending);
+    return Boolean(m.bridgeSaving || m.imSaving || m.broadcastSending || m.diagBusy);
   }
   if (m.kind === "muse-network") {
     return Boolean(m.busy);
@@ -11621,6 +11615,15 @@ if (typeof document !== "undefined") {
     },
     true
   );
+}
+
+const parentPositions = new WeakMap<ModalMode, {top:number; inner:Record<string,number>}>();
+
+async function requestSheetClose(): Promise<void> {
+  const sheet = modal;
+  if (closingCurrentModal || isModalCloseBlocked(sheet)) return;
+  if (isMobilePlatform(snapshot?.platform) && !await allowDiscard(sheet, getLanguage()==="en")) return;
+  if (modal === sheet && !isModalCloseBlocked(sheet)) await closeCurrentModal();
 }
 
 async function closeCurrentModal(): Promise<void> {
@@ -11781,7 +11784,13 @@ async function setModal(
       next.kind === "media-preview" ||
       next.kind === "note-picker" ||
       next.kind === "note-editor";
-    if (isParentModal && isChildModal) {
+    const mobileChild = isMobilePlatform(snapshot?.platform) && (
+      (modal.kind === "settings" && next.kind === "proxy-pool") ||
+      ((modal.kind === "brain" || modal.kind === "group") && next.kind === "external-agents")
+    );
+    if ((isParentModal && isChildModal) || mobileChild) {
+      saveScrollPosition();
+      parentPositions.set(modal, {top: modalCardScrollTop, inner: modalInnerScrollTops});
       modalReturnStack.push(modal);
     } else if (next.kind === "none") {
       modalReturnStack = [];
@@ -11811,6 +11820,12 @@ async function setModal(
     groupMemberPickerScrollTop = 0;
     modalCardScrollTop = 0;
     modalInnerScrollTops = {};
+  }
+  const pos = opts?.preserveReturnStack && parentPositions.get(next);
+  if (pos) {
+    modalCardScrollTop = pos.top;
+    modalInnerScrollTops = pos.inner;
+    parentPositions.delete(next);
   }
   const isDesktopEnv = Boolean(snapshot && !isMobilePlatform(snapshot.platform));
   imeComposing = false;
@@ -11885,7 +11900,7 @@ async function setModal(
   } else if (next.kind === "settings" && snapshot?.platform !== "windows") {
     document.querySelector<HTMLInputElement>("#modal-shortcut-input")?.focus();
   } else if (next.kind === "remove" || next.kind === "delete-group") {
-    document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.focus();
+    if (!isMobilePlatform(snapshot?.platform)) document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.focus();
   } else if (next.kind === "none") {
     window.setTimeout(() => maybeTriggerGlobalAlert(), 60);
   }
@@ -22573,17 +22588,17 @@ function render(): void {
             <div class="lg-blob lg-blob-2"></div>
             <div class="lg-blob lg-blob-3"></div>
           </div>
-          <div class="mobile-im-body">${mobileBodyHtml}</div>
+          <div class="mobile-im-body" data-rendered-tab="${mobileTab}">${mobileBodyHtml}</div>
           <nav class="mobile-bottom-nav" aria-label="${tHtml("主导航")}">
-            <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
-              <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
-              <span class="mobile-nav-label">${tHtml("账号")}</span>
-            </button>
-            <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" type="button">
+            <button class="mobile-nav-item ${mobileTab === "messages" ? "active" : ""}" data-mobile-tab="messages" aria-current="${mobileTab === "messages" ? "page" : "false"}" type="button">
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("对话")}</span>
             </button>
-            <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
+            <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" aria-current="${mobileTab === "contacts" ? "page" : "false"}" type="button">
+              <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
+              <span class="mobile-nav-label">${tHtml("账号")}</span>
+            </button>
+            <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" aria-current="${mobileTab === "me" ? "page" : "false"}" type="button">
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("设置")}</span>
             </button>
@@ -23701,7 +23716,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   const MOBILE_TAB_ORDER: readonly MobileTab[] = ["messages", "contacts", "me"];
   const switchMobileTab = (next: MobileTab) => {
-    if (mobileTab === next) return;
+    if (mobileTab === next) {
+      if (mobileQuickMenuOpen) { mobileQuickMenuOpen = false; render(); return; }
+      document.querySelector<HTMLElement>(".mobile-im-scroll")?.scrollTo({
+        top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"
+      });
+      return;
+    }
     mobileTab = next;
     mobileQuickMenuOpen = false;
     mobileGroupToolsOpen = false;
@@ -23737,7 +23758,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           tag === "INPUT" ||
           tag === "TEXTAREA" ||
           tag === "SELECT" ||
-          cur.matches(".mob-drag-handle, button.reorder-btn")
+          cur.matches(".mob-drag-handle, button, [contenteditable=true], [role=slider]")
         ) {
           return true;
         }
@@ -23772,6 +23793,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       { passive: true }
     );
 
+    mobileSwipeBody.addEventListener("touchcancel", () => { swipeTracking = false; }, { passive:true });
     mobileSwipeBody.addEventListener(
       "touchend",
       (ev) => {
@@ -23859,6 +23881,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLInputElement>(".mobile-search-input").forEach(input => {
+    input.enterKeyHint = "search";
+    input.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" && !isImeComposingKeyEvent(ev)) {
+        ev.preventDefault();
+        input.blur();
+      }
+    });
+  });
   const mobileMsgSearchInput = document.querySelector<HTMLInputElement>("#mobile-messages-search");
   mobileMsgSearchInput?.addEventListener("input", () => {
     mobileMessagesQuery = mobileMsgSearchInput.value;
@@ -23882,8 +23913,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#mobile-goto-contacts-btn")?.addEventListener("click", () => {
-    mobileTab = "contacts";
-    render();
+    switchMobileTab("contacts");
   });
 
   document.querySelectorAll<HTMLElement>("[data-mobile-ext-chat-id]").forEach((row) => {
@@ -27416,7 +27446,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (groupSlashMenuCtrl.handleKeyDown(ev)) {
         return;
       }
-      if (ev.key === "Enter" && !isImeComposingKeyEvent(ev) && (!ev.shiftKey || ev.metaKey || ev.ctrlKey)) {
+      if (ev.key === "Enter" && !isImeComposingKeyEvent(ev) && ((!isMobilePlatform(state.platform) && !ev.shiftKey) || ev.metaKey || ev.ctrlKey)) {
         ev.preventDefault();
         void submitGroupMessage();
       }
@@ -29885,12 +29915,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
     });
 
+    const mayChangePool = async () => {
+      const sheet = modal;
+      if (isModalCloseBlocked(sheet)) return false;
+      if (isMobilePlatform(state.platform) && !await allowDiscard(sheet, getLanguage()==="en")) return false;
+      return modal === sheet && !isModalCloseBlocked(sheet);
+    };
     document.querySelectorAll<HTMLButtonElement>("[data-select-pool]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         if (modal.kind !== "proxy-pool" || modal.saving || modal.subFetching) return;
         const pid = btn.dataset.selectPool;
         const found = (state.proxyPools ?? []).find((p) => p.id === pid);
-        if (!found) return;
+        if (!found || found.id === modal.poolId || !await mayChangePool()) return;
         const nextNodeDraft: Record<string, string> = {};
         for (const a of state.accounts) {
           if (a.proxyPoolId === found.id) {
@@ -29927,8 +29963,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
 
-    document.querySelector("#pool-new-tab-btn")?.addEventListener("click", () => {
-      if (modal.kind !== "proxy-pool" || modal.saving || modal.subFetching) return;
+    document.querySelector("#pool-new-tab-btn")?.addEventListener("click", async () => {
+      if (modal.kind !== "proxy-pool" || !modal.poolId || !await mayChangePool()) return;
       modal = {
         kind: "proxy-pool",
         poolId: null,
@@ -30407,9 +30443,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal.kind !== "proxy-pool" || !modal.poolId || modal.saving) return;
       modal.saving = true;
       render();
+      const deleting = modal;
       const ok = await callCommand("delete_proxy_pool", { poolId: modal.poolId });
+      if (modal !== deleting) return;
       if (ok) {
-        await setModal({ kind: "none" });
+        await closeCurrentModal();
       } else if (modal.kind === "proxy-pool") {
         modal.saving = false;
         render();
@@ -31338,7 +31376,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (cueSlashCtrl.handleKeyDown(e)) {
         return;
       }
-      if (e.key === "Enter" && !e.shiftKey && !isImeComposingKeyEvent(e)) {
+      if (e.key === "Enter" && !e.shiftKey && !isImeComposingKeyEvent(e) && (!isMobilePlatform(state.platform) || e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         void submitCueDirect();
       }
@@ -35097,7 +35135,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       input.addEventListener("keydown", async (ev) => {
         if (ev.key === "Enter" && !isImeComposingKeyEvent(ev)) {
           ev.preventDefault();
-          document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.click();
+          if (isMobilePlatform(state.platform)) input.blur();
+          else document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.click();
         } else if (ev.key === "Escape") {
           if (
             (modal.kind === "add" ||
@@ -35110,15 +35149,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           }
           ev.preventDefault();
           ev.stopPropagation();
-          await setModal({ kind: "none" });
+          await requestSheetClose();
         }
       });
     });
 
-  const handleCloseModalClick = async () => {
-    if (isModalCloseBlocked(modal)) return;
-    await closeCurrentModal();
-  };
+  const handleCloseModalClick = requestSheetClose;
   document.querySelector("#modal-cancel-btn")?.addEventListener("click", handleCloseModalClick);
   document.querySelector("#settings-close-x-btn")?.addEventListener("click", handleCloseModalClick);
   document.querySelector("#sync-close-x-btn")?.addEventListener("click", handleCloseModalClick);
@@ -35776,7 +35812,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
       }
       if (saved && modal === currentModal) {
-        await setModal({ kind: "none" });
+        await closeCurrentModal();
         void refreshProxyHealth(provider.id);
       }
     } else if (currentModal.kind === "confirmRelogin") {
@@ -36200,7 +36236,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     render();
     try {
       snapshot = await invoke<ManagerSnapshot>("delete_note", { noteId: cur.noteId });
-      await setModal({ kind: "none" });
+      if (modal === cur) await closeCurrentModal();
     } catch (err) {
       if (modal === cur) cur.error = String(err);
     } finally {
@@ -36229,7 +36265,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         pinned: cur.pinnedDraft,
         sourceLabel: cur.sourceLabelDraft,
       });
-      await setModal({ kind: "none" });
+      if (modal === cur) await closeCurrentModal();
     } catch (err) {
       if (modal === cur) cur.error = String(err);
     } finally {
@@ -37117,6 +37153,9 @@ function renderFatalBootstrapError(error: unknown): void {
 
 async function bootstrap(): Promise<void> {
   try {
+  installMobileSheets(() => modal, () => {
+    if (modal.kind !== "none" && modal.kind !== "cue-auth" && !pluginsBridge?.isPluginsModalOpen()) void requestSheetClose();
+  });
   document.addEventListener(
     "compositionstart",
     () => {
@@ -37923,6 +37962,7 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener("keydown", async (ev) => {
+    if (document.querySelector("dialog.yee-discard[open]")) return;
     if (ev.key === "Escape" && modal.kind === "none" && chatMultiSelectMode && !chatMultiSelectDeleting) {
       ev.preventDefault();
       exitChatMultiSelectMode();
@@ -37981,7 +38021,7 @@ async function bootstrap(): Promise<void> {
       }
       if (ev.key === "Escape" && !isModalCloseBlocked(modal)) {
         ev.preventDefault();
-        await closeCurrentModal();
+        await requestSheetClose();
       }
       return;
     }
@@ -39353,6 +39393,7 @@ function bindImChannelEvents(): void {
 
 (window as unknown as { __maamHandleAndroidBack?: () => boolean }).__maamHandleAndroidBack =
   (): boolean => {
+    if (cancelDiscardPrompt()) return true;
     if (mobileQuickMenuOpen) {
       mobileQuickMenuOpen = false;
       render();
@@ -39375,7 +39416,7 @@ function bindImChannelEvents(): void {
       if (isModalCloseBlocked(modal)) {
         return true;
       }
-      void closeCurrentModal();
+      void requestSheetClose();
       return true;
     }
     if (snapshot && isMobilePlatform(snapshot.platform)) {

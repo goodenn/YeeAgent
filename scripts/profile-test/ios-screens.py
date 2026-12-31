@@ -7,6 +7,10 @@ def part(a,b):
  i=src.index(a)
  return src[i:src.index(b,i)]
 js=src.rsplit('void bootstrap();',1)[0]+"""
+window.__TAURI_INTERNALS__={invoke:async()=>null,convertFileSrc:()=>''};
+window.currentSheet=()=>modal.kind;
+window.busy=v=>modal.testing=v;
+window.start=()=>{installMobileSheets(()=>modal,requestSheetClose);render()};
 window.preview=(page,lang,theme)=>{
  setLanguage(lang);document.documentElement.dataset.theme=theme;
  const provider={id:'muse',enabled:true,name:'Muse · Meta',shortName:'Muse',entryUrl:'https://muse.ai/',verifiedMethods:[]};
@@ -15,9 +19,9 @@ window.preview=(page,lang,theme)=>{
  const initialTab=page;
  """+part('const bridgeCfg = state.settings.browserBridge;\n    const cu = state.settings.computerUse;', 'await setModal(openingModal);')+"""
  const [kind,sub]=page.split(':');
- mobileTab=['contacts','me','messages'].includes(kind)?kind:'me';
+ if(kind!=='start')mobileTab=['contacts','me','messages'].includes(kind)?kind:'me';
  const unreadTotal=0,anyGroupNeedsAuth=false,hasAppUpdate=false,root=document.querySelector('#app');
- modal=mobileTab===kind?{kind:'none'}:['general','appearance','automation','broadcast','notifications','network'].includes(kind)?openingModal:
+ modal=mobileTab===kind||kind==='start'?{kind:'none'}:['general','appearance','automation','broadcast','notifications','network'].includes(kind)?openingModal:
  {kind,account,providerFilter:'all',statusFilter:'all',rolesDraft:{},adaptersJsonDraft:'',skillContentDraft:'',skillNameDraft:'',skillDescDraft:'',tplNameDraft:'',tplDescDraft:'',serverUrl:'',confirmPassword:'',inviteCode:'',devices:[],resetEmail:'',resetCode:'',resetNewPassword:'',resetConfirmPassword:'',tab:sub||'file',fileExportPassDraft:'',fileImportPassDraft:'',lanPullAddrDraft:'',lanPullPassDraft:'',lanSharePassDraft:'',relayUrlDraft:'',selfHostedInviteDraft:'',selfHostedPassDraft:'',webdavFilenameDraft:'',webdavPassDraft:'',webdavUrlDraft:'',webdavUserDraft:'',cloudConfigImportDraft:'',selectedMembers:[],skillsDraft:[],tplStepsDraft:[],localBrainKeysDraft:[],fetchedModels:[],orderDraft:[],hiddenDraft:[],shortNameDraft:'',entryUrlDraft:'',allowedHostsDraft:'',shortcutDraft:'',tagsDraft:'',peerUuids:[],inviteUrl:'',search:'',selectedAccountKeys:[],selfHostedDevices:[],username:'',password:'',name:'Preview.png',url:'',apiKeyDraft:'',commandDraft:'',argsDraft:'',workdirDraft:'',baseUrlDraft:'',avatarUrlDraft:'',modelDraft:'',contextDraft:'',contentDraft:'',targetGroupDraft:'',renameDraft:'',sourceLabelDraft:'',fileImportJsonDraft:'',webdavSyncPassDraft:'',providerId:'muse',draft:'',proxyDraft:'',nameDraft:'默认代理池',sourceTab:sub||'sub',selectedAccounts:[],accountNodeDraft:{},subNodes:[],proxiesDraft:'',subFilterDraft:'',subUrlDraft:'',timezoneDraft:'',testTargetProviderId:'generic',members:[],selected:[],query:'',notes:[],items:[],files:[],templates:[],agents:[],titleDraft:'',bodyDraft:'',filter:'',authTab:'login',selectedKeys:[],accountKeys:[],groupNameDraft:'',entries:[],group:{members:[],id:'1',name:'Demo'}};
  """+part('const mobileBodyHtml =','\n    }\n  } else {\n    syncDesktopNoticeAutoDismiss')+"""
  document.querySelector('.settings-tab-btn.active')?.scrollIntoView({inline:'center',block:'nearest'});
@@ -27,15 +31,89 @@ code=subprocess.run(['node_modules/.bin/esbuild','--bundle','--loader:.css=empty
 if code.returncode:raise Exception(code.stderr[:600])
 pages='contacts messages me general appearance automation broadcast notifications network proxy-pool proxy-pool:manual add rename dashboard group group-files group-knowledge:context group-knowledge:skills group-knowledge:roles group-knowledge:adapters brain chat-filter-config external-agents custom-provider prompt-templates notes-mobile note-editor note-picker muse-network account-groups command-palette sync sync:lan sync:webdav account confirmRelogin delete-group media-preview'.split()
 out=Path(os.getenv('OUT','/tmp/shots'));out.mkdir(exist_ok=True)
+def gestures(p):
+ p.set_default_timeout(3000)
+ p.set_viewport_size({'width':430,'height':932})
+ p.evaluate("preview('start','zh-CN','light');start()")
+ def check(kind):
+  p.wait_for_function("k=>currentSheet()===k",arg=kind)
+ def drag(selector,x,y):
+  p.locator(selector).first.evaluate("""(el,[dx,dy])=>{
+   const r=el.getBoundingClientRect();
+   function emit(type,x,y){
+    const touch=new Touch({identifier:1,target:el,clientX:r.left+30+x,clientY:r.top+10+y});
+    el.dispatchEvent(new TouchEvent(type,{bubbles:true,cancelable:true,changedTouches:[touch],touches:type==='touchend'?[]:[touch]}))
+   }
+   emit('touchstart',0,0); emit('touchmove',dx,dy); emit('touchend',dx,dy);
+  }""",[x,y])
+ assert p.locator('[data-mobile-tab]').evaluate_all("els=>els.map(e=>e.dataset.mobileTab)")==['messages','contacts','me']
+ assert p.locator('.mobile-nav-item.active').get_attribute('data-mobile-tab')=='messages'
+ drag('.mobile-im-body',-90,0)
+ assert p.locator('.mobile-nav-item.active').get_attribute('data-mobile-tab')=='contacts'
+ p.click('[data-mobile-tab="me"]')
+ p.eval_on_selector('.mobile-im-scroll','e=>e.scrollTop=175')
+ old=p.eval_on_selector('.mobile-im-scroll','e=>e.scrollTop')
+ assert old>0
+ p.click('[data-mobile-tab="messages"]')
+ p.click('[data-mobile-tab="me"]')
+ assert p.eval_on_selector('.mobile-im-scroll','e=>e.scrollTop')==old
+ p.click('[data-mobile-tab="me"]')
+ p.wait_for_function("document.querySelector('.mobile-im-scroll').scrollTop===0")
+ p.click('#settings-btn')
+ check('settings')
+ p.click('[data-settings-tab="network"]')
+ p.click('#settings-open-proxy-pool-btn')
+ check('proxy-pool')
+ p.evaluate('busy(true)')
+ p.touchscreen.tap(10,12)
+ check('proxy-pool')
+ p.evaluate('busy(false)')
+ p.tap('#pool-name-input')
+ p.evaluate("document.documentElement.classList.add('ios-kb-open')")
+ p.touchscreen.tap(10,12)
+ check('proxy-pool')
+ p.evaluate("document.documentElement.classList.remove('ios-kb-open')")
+ check('proxy-pool')
+ p.touchscreen.tap(10,12)
+ check('settings')
+ assert p.locator('.settings-tab-btn.active').get_attribute('data-settings-tab')=='network'
+ drag('.modal-card',0,22)
+ check('settings')
+ # A real touch sequence also exercises the browser's scrolling arbitration.
+ cdp=p.context.new_cdp_session(p)
+ box=p.locator('.modal-card').first.bounding_box()
+ for dy in [0,14,32,56,80,105]:
+  cdp.send('Input.dispatchTouchEvent',{'type':'touchMove' if dy else 'touchStart','touchPoints':[{'x':215,'y':box['y']+10+dy}]})
+ cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+ cdp.detach()
+ check('none')
+ p.click('#open-notes-mobile-btn')
+ p.click('#notes-new-btn')
+ check('note-editor')
+ p.locator('.note-editor-card input').first.fill('keep me')
+ p.touchscreen.tap(10,12)
+ p.click('.yee-discard [value=keep]')
+ check('note-editor')
+ assert p.locator('.note-editor-card input').first.input_value()=='keep me'
+
+ p.click('#modal-cancel-btn')
+ if os.getenv('PROMPT_TEST'): p.screenshot(path=out/'confirm.png')
+ p.click('.yee-discard [value=discard]')
+ check('notes-mobile')
+ p.touchscreen.tap(10,12)
+ check('none')
+ print("PASS navigation, swipe order, scroll retention, re-tap, nested sheets, busy, backdrop, pull threshold and draft protection")
+
 with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path=shutil.which('chromium'),args=['--disable-gpu'])
- p=browser.new_page()
+ p=browser.new_page(has_touch=True)
  p.route("**/*",lambda r:r.fulfill(path="public/logos/muse.png") if r.request.url=="https://fixture.invalid/logos/muse.png" else r.abort())
  p.on('pageerror',lambda e:print(str(e)[:90]))
  p.set_content('<!doctype html><html lang="zh-CN" data-platform="ios"><head><base href="https://fixture.invalid/"></head><body><div id="app"></div></body></html>')
  p.add_style_tag(content=Path('src/styles.css').read_text()+'*{transition:none!important;animation:none!important}')
  failures=[]; count=0
  p.add_script_tag(content=re.sub(r'import_meta[0-9]*[.]glob', '(() => ({}))',code.stdout))
+ gestures(p)
  for w,h in [(430,932),(320,568),(375,812),(393,852),(820,1180),(932,430)][:int(os.getenv('N',6))]:
   p.set_viewport_size({'width':w,'height':h})
   for lang,theme in [('zh-CN','light'),('en','dark')][:int(os.getenv('L',2))]:
