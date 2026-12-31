@@ -21029,25 +21029,41 @@ html[data-theme="dark"] .pool-warn-hint {
 /* YeeAgent: restrained, native-inspired mobile workspace. */
 :root .wx-mobile {
   --yee-surface: #ffffff;
-  --yee-background: #F5F8FA;
-  --yee-accent: #07343C;
-  --yee-line: #dce1e6;
+  --yee-ink:#18181B;
+  --yee-secondary:#52525B;
+  --yee-muted:#66666E;
+  --yee-selected-text:#171717;
+  --yee-warn:#824400;
+  --yee-danger:#AF241B;
+  --yee-focus:#393939;
+  --wx-mob-bubble-user-text:#171717;
+  --yee-background: #F3F3F5;
+  --yee-accent: #292929;
+  --yee-line: #DADADD;
   --lg-mob-card-bg: var(--yee-surface);
-  --lg-mob-card-hover: #e9edf1;
+  --lg-mob-card-hover: #EAEAEA;
   --lg-mob-card-shadow: none;
   --wx-mob-search-bg: var(--yee-surface);
-  --wx-mob-active: #D8EDF7;
+  --wx-mob-active: #E1E1E1;
   --wx-mob-bubble-ai: var(--yee-surface);
-  --wx-mob-bubble-user: #07343C;
+  --wx-mob-bubble-user: var(--wx-mob-active);
   background: var(--yee-background);
 }
 :root[data-theme="dark"] .wx-mobile {
-  --yee-surface: #103C43;
-  --yee-background: #06292F;
-  --yee-accent: #A5D5EE;
-  --yee-line: #31535A;
-  --lg-mob-card-hover: #282f38;
-  --wx-mob-active: #214B55;
+  --yee-surface: #232326;
+  --yee-ink:#F3F3F3;
+  --yee-secondary:#C2C2C8;
+  --yee-muted:#A2A2A7;
+  --yee-selected-text:#F5F5F5;
+  --yee-warn:#FFCA80;
+  --yee-danger:#FF9B94;
+  --yee-focus:#F3F3F3;
+  --wx-mob-bubble-user-text:#F5F5F5;
+  --yee-background: #18181A;
+  --yee-accent: #E5E5E5;
+  --yee-line: #404044;
+  --lg-mob-card-hover: #292929;
+  --wx-mob-active: #383838;
   background: var(--yee-background);
 }
 .wx-mobile .lg-blobs-mobile { display: none; }
@@ -21106,7 +21122,7 @@ html[data-theme="dark"] .pool-warn-hint {
 .yee-current-label { flex: 0 0 auto; color: var(--yee-accent); font-size: 10px; padding: 2px 5px; border-radius: 4px; background: var(--wx-mob-active); font-weight: 600; }
 .yee-platform-tip { padding: 10px 14px; margin: 0; font-size: 12px; color: var(--text-sub); line-height: 1.45; }
 .yee-platform-row { cursor: pointer; }
-.yee-platform-row input[type="checkbox"] { flex: 0 0 auto; width: 19px; height: 19px; accent-color: var(--yee-accent, #07343C); }
+.yee-platform-row input[type="checkbox"] { flex: 0 0 auto; width: 19px; height: 19px; accent-color: var(--yee-accent, #292929); }
 
 /* YeeAgent mobile layout: don't squeeze desktop columns or short labels into a phone. */
 .wx-mobile .modal-card { min-width: 0; box-sizing: border-box; }
@@ -21151,26 +21167,24 @@ html[data-theme="dark"] .pool-warn-hint {
 :root .wx-mobile {
   --wx-accent: var(--yee-accent);
   --wx-border: var(--yee-line);
-  --yee-action: #07343C;
+  --yee-action: #292929;
   --yee-on-action: #fff;
   --yee-ok: #126337;
 }
 :root[data-theme="dark"] .wx-mobile {
-  --yee-action: #A5D5EE;
-  --yee-on-action: #07343C;
-  --yee-ok: #A2ED78;
+  --yee-action: #E5E5E5;
+  --yee-on-action: #111111;
+  --yee-ok: #81DFAB;
 }
 .wx-mobile .inline-modal:not(.direct-fullscreen-overlay) .modal-card {
   background: var(--yee-surface);
-  border-radius: 16px 16px 0 0;
+  border-radius: 12px 12px 0 0;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   max-height: min(92dvh, var(--ios-vv-height, 92dvh));
   overscroll-behavior: contain;
 }
-.wx-mobile .modal-card .btn.primary,
-.wx-mobile .dash-filter-group .wx-tool-chip.active,
-.wx-mobile .appearance-seg .appearance-seg-btn.active {
+.wx-mobile .modal-card .btn.primary, .wx-mobile .btn.primary, .wx-mobile .group-send-btn.primary {
   background: var(--yee-action);
   color: var(--yee-on-action);
   border-color: var(--yee-action);
@@ -21187,7 +21201,7 @@ html[data-theme="dark"] .pool-warn-hint {
 }
 .wx-mobile .setting-row .setting-select {font-size:16px}
 .wx-mobile .dash-filter-group {min-width:0;max-width:100%;flex-wrap:wrap}
-.wx-mobile .dash-filter-group .wx-tool-chip {min-height:36px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.wx-mobile .dash-filter-group .wx-tool-chip {min-height:44px;max-width:100%;height:auto}
 .wx-mobile .dash-status-pill,.wx-mobile .dash-cookie-pill {
   max-width:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;
   font-size:12px;line-height:1.4;padding:3px 6px;
@@ -21198,11 +21212,91 @@ html[data-theme="dark"] .pool-warn-hint {
 .wx-mobile .me-cell-label,.wx-mobile .me-cell-sub {overflow-wrap:anywhere}
 @media(max-width:739px) {
   .wx-mobile .dash-table .dash-status {grid-column:1 / -1}
-  .wx-mobile .dash-table tr {background:var(--yee-surface);font-size:14px}
+  .wx-mobile .dash-table tr {background:var(--yee-surface);font-size:14px;border:0;border-top:1px solid var(--yee-line);border-radius:0;margin:0;padding:16px 0}
   .wx-mobile .dash-table td[data-label]::before {font-size:12px}
   .wx-mobile .dash-kpi-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
   .wx-mobile .dash-table-wrap {overflow:visible}
   .wx-mobile .dash-ops-cell {width:100%;justify-content:flex-end}
   .wx-mobile .dash-ops-cell .mini-btn {flex:1 0 auto}
   .wx-mobile .dash-ops-cell .mini-btn:not(.danger) {background:var(--yee-action);color:var(--yee-on-action)}
+}
+
+/* Yee 0.10.3 — neutral controls, independent status colors and readable sheets. */
+:root .wx-mobile, :root[data-theme="dark"] .wx-mobile {
+  --primary:var(--yee-action); --primary-hover:var(--yee-action); --accent:var(--yee-action);
+  --primary-soft:var(--wx-mob-active); --card-active:var(--wx-mob-active);
+  --card-active-border:var(--yee-line); --card-hover:var(--lg-mob-card-hover);
+  --wx-mob-accent:var(--yee-action); --wx-accent:var(--yee-action);
+  --wx-mob-bg:var(--yee-background); --wx-mob-surface:var(--yee-surface);
+  --wx-mob-hover:var(--lg-mob-card-hover); --wx-mob-divider:var(--yee-line);
+  --wx-mob-text:var(--yee-ink); --wx-mob-sub:var(--yee-secondary);
+  --text-main:var(--yee-ink); --text-sub:var(--yee-secondary); --text-muted:var(--yee-muted);
+  --wx-text:var(--yee-ink); --wx-text-sub:var(--yee-secondary);
+  --wx-input-bg:var(--yee-background); --wx-header-bg:var(--yee-surface);
+  --stage-bg:var(--yee-background); --list-bg:var(--yee-surface);
+  --glass-surface:var(--yee-surface); --glass-surface-strong:var(--yee-surface);
+  --glass-border:var(--yee-line); --glass-inner-border:var(--yee-line); --border:var(--yee-line);
+  --danger:var(--yee-danger); --online:var(--yee-ok);
+  color:var(--yee-ink); accent-color:var(--yee-action);
+  line-break:strict; word-break:normal;
+}
+.wx-mobile ::selection {background:var(--wx-mob-active);color:var(--yee-selected-text)}
+.wx-mobile :is(input,textarea,[contenteditable]) {caret-color:var(--yee-ink)}
+.wx-mobile :is(button,a,input,select,textarea,[tabindex]):focus-visible {
+  outline:2px solid var(--yee-focus);outline-offset:2px;box-shadow:none;
+}
+.wx-mobile :is(button,.btn,.mini-btn):disabled {opacity:.55}
+.wx-mobile .me-cell-icon,.wx-mobile .mobile-plus-btn {color:var(--yee-ink)}
+.wx-mobile .mobile-plus-btn,.wx-mobile .mobile-sort-btn {min-width:44px;min-height:44px;border-radius:8px}
+.wx-mobile .mobile-im-header-actions {flex-shrink:0}
+.wx-mobile .wx-mob-header .mobile-im-title {min-width:0;font-size:20px;line-height:1.25}
+.wx-mobile .wx-mob-chat-header,.wx-mobile .wx-mob-group-header,.wx-mobile .group-composer {
+  background:var(--yee-surface);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+}
+.wx-mobile .modal-desc,.wx-mobile .appearance-sub,.wx-mobile .yee-platform-tip {
+  font-size:13px;line-height:1.5;color:var(--yee-secondary);overflow-wrap:anywhere;text-wrap:pretty;
+}
+.wx-mobile .modal-title {font-size:17px;line-height:1.35;letter-spacing:-.01em}
+.wx-mobile :is(.btn,.mini-btn,.appearance-seg-btn,.wx-tool-chip) {border-radius:7px;box-shadow:none}
+.wx-mobile .dash-filter-group .wx-tool-chip, .wx-mobile .appearance-seg .appearance-seg-btn {
+  color:var(--yee-secondary);background:transparent;border:1px solid var(--yee-line);
+  font-size:13px;padding-inline:10px;white-space:nowrap;flex:none;
+}
+.wx-mobile .dash-filter-group .wx-tool-chip.active,.wx-mobile .appearance-seg .appearance-seg-btn.active,
+.wx-mobile .mobile-nav-item.active,.wx-mobile .mobile-sort-btn.active {
+  background:var(--wx-mob-active);color:var(--yee-selected-text);
+  border-color:transparent;font-weight:650;box-shadow:none;
+}
+.wx-mobile .dash-filter-group {gap:6px;overflow-x:auto}
+.wx-mobile .dash-filter-group .wx-tool-chip {max-width:none}
+.wx-mobile .dashboard-modal-card .dash-kpi-grid {
+  background:var(--yee-background);gap:12px 16px;padding:12px 16px;border-radius:10px;
+}
+.wx-mobile .dash-kpi-grid .dash-kpi-card {border:0;background:transparent;padding:0;min-width:0}
+.wx-mobile .dash-kpi-grid .dash-kpi-label {font-size:12px;color:var(--yee-secondary);line-height:1.4}
+.wx-mobile .dash-kpi-grid .dash-kpi-val {font-size:20px;line-height:1.25;font-weight:620;font-variant-numeric:tabular-nums}
+.wx-mobile .dash-kpi-card.ok .dash-kpi-val {color:var(--yee-ok)}
+.wx-mobile .dash-kpi-card.warn .dash-kpi-val,.wx-mobile .dash-status-pill.warn,
+.wx-mobile .dash-cookie-pill.warn {color:var(--yee-warn)}
+.wx-mobile .dash-kpi-card.danger .dash-kpi-val,.wx-mobile .dash-ops-cell .mini-btn.danger,
+.wx-mobile .dash-status-pill.err,.wx-mobile .dash-cookie-pill.critical,.wx-mobile .dash-cookie-pill.expired {
+  color:var(--yee-danger);background:transparent;
+}
+.wx-mobile .dash-ops-cell .mini-btn.danger {border-color:var(--yee-line)}
+.wx-mobile .dash-account-alias {font-size:14px}
+.wx-mobile .dash-acc-cell .wx-brand-tag {font-size:12px;color:var(--yee-secondary);background:var(--yee-background)}
+.wx-mobile .dashboard-modal-card .dash-head-row {gap:8px 12px}
+.wx-mobile .dashboard-modal-card .dash-head-row>div {flex:1 1 192px}
+.wx-mobile .dashboard-modal-card #dash-refresh-all-btn {
+  flex:none;white-space:nowrap;background:transparent;border:1px solid var(--yee-line);
+  color:var(--yee-ink);font-size:14px;min-inline-size:8em;
+}
+.wx-mobile .dash-head-row .modal-desc {display:none}
+.wx-mobile .dashboard-modal-card .modal-footer {margin-top:0}
+.wx-mobile .dashboard-modal-card .modal-footer .btn {width:100%}
+@media (hover:hover) {
+  .wx-mobile :is(.me-cell,.wx-tool-chip,.appearance-seg-btn):not(.active):hover {background:var(--lg-mob-card-hover)}
+}
+@media (prefers-reduced-motion:reduce) {
+  .wx-mobile .inline-modal.animate-in .modal-card,.wx-mobile .mobile-nav-item {animation:none!important;transition:none!important}
 }

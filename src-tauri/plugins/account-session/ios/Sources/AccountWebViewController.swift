@@ -853,12 +853,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private func setupUI() {
     view.backgroundColor = .systemBackground
 
-    headerView.backgroundColor = .secondarySystemBackground
+    headerView.backgroundColor = .systemBackground
+    headerView.tintColor = .label
     headerView.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(headerView)
 
     let separator = UIView()
-    separator.backgroundColor = .separator
+    separator.backgroundColor = .clear
     separator.translatesAutoresizingMaskIntoConstraints = false
     headerView.addSubview(separator)
 
@@ -891,7 +892,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupContainer.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(popupContainer)
 
-    popupHeader.backgroundColor = .tertiarySystemBackground
+    popupHeader.backgroundColor = .systemBackground
+    popupHeader.tintColor = .label
     popupHeader.translatesAutoresizingMaskIntoConstraints = false
     popupContainer.addSubview(popupHeader)
 
@@ -950,7 +952,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       popupHeader.topAnchor.constraint(equalTo: popupContainer.topAnchor),
       popupHeader.leadingAnchor.constraint(equalTo: popupContainer.leadingAnchor),
       popupHeader.trailingAnchor.constraint(equalTo: popupContainer.trailingAnchor),
-      popupHeader.heightAnchor.constraint(equalToConstant: 40),
+      popupHeader.heightAnchor.constraint(equalToConstant: 46),
+      popupCloseButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
       popupDomainLabel.leadingAnchor.constraint(equalTo: popupHeader.leadingAnchor, constant: 12),
       popupDomainLabel.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
