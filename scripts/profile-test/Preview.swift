@@ -36,7 +36,7 @@ class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     web.evaluateJavaScript("installKeyboard();window.pages") { result,error in
       guard let pages = result as? [String] else { self.save(String(describing:error),"error");return }
-      self.tasks = pages + ["dot-focus","room-focus","add-focus","muse-focus"]
+      self.tasks = pages + ["dot-focus","muse-chat-focus","room-focus","add-focus","muse-focus"]
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.step() }
     }
   }

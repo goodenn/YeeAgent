@@ -27,6 +27,7 @@ PY
 codesign --force --sign - "$app"
 xcrun simctl bootstatus "$id" -b
 xcrun simctl install "$id" "$app"
+sleep 15
 xcrun simctl launch "$id" local.yee.preview
 dir="$(xcrun simctl get_app_container "$id" local.yee.preview data)/Documents"
 for i in {1..170}; do if [[ -f "$dir/done" || -f "$dir/error" ]]; then break; fi; sleep 1; done
