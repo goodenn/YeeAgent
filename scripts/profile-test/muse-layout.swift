@@ -38,6 +38,31 @@ struct MuseLayoutTest {
     let restored = try await web.evaluateJavaScript("getComputedStyle(document.getElementById('tabs')).visibility")
     guard restored as? String == "visible" else { fatalError("Tabs not restored") }
     print("PASS WKWebView keyboard gap and restore")
+    let css = try String(contentsOfFile: "src/styles.css", encoding: .utf8)
+    let encoded = String(decoding: try JSONEncoder().encode(css), as: UTF8.self)
+    let settings = """
+      (() => {
+        const style=document.createElement("style");
+        style.textContent=\(encoded);
+        document.head.appendChild(style);
+        const root=document.documentElement;
+        root.dataset.platform="ios";
+        root.style.setProperty("--ios-action","#196858");
+        root.style.setProperty("--ios-on-action","#fff");
+        document.body.innerHTML='<div class="wx-mobile"><div class="yee-direct-ios"><div class="group-input-row"><button id="cue-direct-send-btn">↑</button></div><div class="group-messages"></div></div></div>';
+        const send=document.querySelector("button"), list=document.querySelector(".group-messages");
+        const before=getComputedStyle(send).backgroundColor;
+        const normal=getComputedStyle(list).rowGap;
+        root.dataset.density="compact";
+        root.style.setProperty("--ios-action","#ff0000");
+        return [before,getComputedStyle(send).backgroundColor,normal,getComputedStyle(list).rowGap].join("|");
+      })()
+    """
+    let appearance = try await web.evaluateJavaScript(settings)
+    print("Computed CSS", appearance as Any)
+    guard let value = appearance as? String, value.hasPrefix("rgb(25, 104, 88)|rgb(255, 0, 0)|"), value.hasSuffix("|6px"),
+          !value.hasSuffix("|6px|6px") else { fatalError("Manager controls ignored preferences") }
+    print("PASS WebKit computed accent and density")
     host.orderOut(nil)
   }
 }

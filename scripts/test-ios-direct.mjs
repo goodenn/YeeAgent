@@ -150,7 +150,7 @@ for (const mode of ["recent","ambiguous","fail"]) {
   await ctx.cb();
   assert.equal(ctx.museHistory.after,"1");
   assert.match(ctx.museHistory.html,mode==="fail"?/同步失败/:mode==="ambiguous"?/独立显示/:/网页回复/);
-  if(mode==="recent")assert.doesNotMatch(ctx.museHistory.html,/已读/);
+  if(mode==="recent")assert.doesNotMatch(ctx.museHistory.html.split("</details>").pop(),/已读/);
   assert.equal(messages.length,1);
 }
 
@@ -206,3 +206,22 @@ await new Promise(setImmediate);
 assert.equal(played.length,4);
 assert.equal(gains.at(-1).gain.value,0.75);
 console.log("PASS Muse boundary, settings on/off, 10/50/100% audio gain, stale preview cancellation");
+
+const appearanceCode = handler("const APPEARANCE_STORAGE_KEY =", "\napplyAppearance();", "updateAppearanceConfig");
+const css = {}, dataset = {}, storage = new Map();
+const appearanceEnv = {window:{},snapshot:null,document:{documentElement:{dataset,style:{setProperty(k,v){css[k]=v;}}}},
+  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}};
+for (const [accent,density,glassBlurPx,reduceMotion,performanceMode,fg] of [
+  ["#196858","compact",8,true,true,"#fff"],["#ffffff","comfortable",32,false,false,"#000"]]) {
+  const update=vm.runInNewContext(appearanceCode,{...appearanceEnv});
+  update({accent,density,glassBlurPx,reduceMotion,performanceMode});
+  const reload=vm.runInNewContext(appearanceCode,{...appearanceEnv});
+  reload({});
+  assert.equal(css["--ios-action"],accent);
+  assert.equal(css["--ios-on-action"],fg);
+  assert.equal(css["--glass-blur"],glassBlurPx+"px");
+  assert.equal(dataset.density,density);
+  assert.equal(dataset.reduceMotion,String(reduceMotion));
+  assert.equal(dataset.perfMode,String(performanceMode));
+}
+console.log("PASS appearance save, reload, contrast, density, motion, performance and blur");

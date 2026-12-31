@@ -3017,6 +3017,7 @@ applyTheme();
 
 const APPEARANCE_STORAGE_KEY = "maam_appearance_v1";
 const ACCENT_PRESETS: Array<{ label: string; color: string }> = [
+  { label: "松柏绿", color: "#196858" },
   { label: "紫罗兰", color: "#6d28d9" },
   { label: "科技蓝", color: "#2563eb" },
   { label: "青碧", color: "#0891b2" },
@@ -3086,6 +3087,11 @@ function applyAppearance(): void {
   rootEl.style.setProperty("--primary-soft", hexToRgba(appearanceConfig.accent, 0.14));
   rootEl.style.setProperty("--accent", appearanceConfig.accent);
   rootEl.style.setProperty("--glass-blur", `${appearanceConfig.glassBlurPx}px`);
+  const rgb = [1,3,5].map(i => parseInt(appearanceConfig.accent.slice(i,i+2),16)/255)
+    .map(x => x <= 0.04045 ? x/12.92 : ((x+0.055)/1.055)**2.4);
+  const luminance = .2126*rgb[0] + .7152*rgb[1] + .0722*rgb[2];
+  rootEl.style.setProperty("--ios-action", appearanceConfig.accent);
+  rootEl.style.setProperty("--ios-on-action", luminance > .179 ? "#000" : "#fff");
   rootEl.dataset.density = appearanceConfig.density;
   rootEl.dataset.reduceMotion = appearanceConfig.reduceMotion ? "true" : "false";
   const forcePerf = Boolean((window as unknown as { __maamForcePerfMode?: boolean }).__maamForcePerfMode);
@@ -11984,7 +11990,7 @@ function scheduleMuseHistory(uuid: string, manual = false) {
       const tail = aligned ? rows.slice(matches[0] + 1) : rows;
       const bubbles = (items: [string,string][]) => items.map(([role, text]) =>
         `<p class="${role === "user" ? "yee-user" : "yee-assistant"}"><strong>${role === "user" ? tHtml("我") : "Muse"}</strong> ${escapeHtml(text)}</p>`).join("");
-      const archive = aligned && manual ? `<details open><summary>${tHtml("此前的远端记录")}</summary>${bubbles(rows.slice(0, matches[0]+1))}</details>` : "";
+      const archive = aligned ? `<details ${manual ? "open" : ""}><summary>${tHtml("此前的远端记录")}</summary>${bubbles(rows.slice(0, matches[0]+1))}</details>` : "";
       present(archive + (tail.length ? `<div class="yee-record-label">${tHtml(aligned ? "Muse · 远端新消息" : "Muse · 最近远端记录（独立显示）")}</div>${bubbles(tail)}` : ""));
     } catch {
       const prior = museHistory?.uuid === uuid && museHistory.topic === topic ? museHistory.html : "";
@@ -14123,7 +14129,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           const blurDisabled = state.platform === "windows" || appearanceConfig.performanceMode;
           return `
         <div class="notify-sound-row">
-          <span class="notify-sound-label">${tHtml("毛玻璃模糊强度")}</span>
+          <span class="notify-sound-label">${tHtml(state.platform === "ios" ? "底部导航模糊强度" : "毛玻璃模糊强度")}</span>
           <div class="notify-sound-controls">
             <input id="appearance-blur-slider" class="notify-volume-slider" type="range" min="0" max="60" step="2" value="${appearanceConfig.glassBlurPx}" ${blurDisabled ? "disabled" : ""} />
             <span id="appearance-blur-val" class="notify-volume-pct">${appearanceConfig.glassBlurPx}px</span>
@@ -38676,6 +38682,11 @@ async function bootstrap(): Promise<void> {
     return;
   }
   document.documentElement.dataset.platform = snapshot.platform;
+  if (snapshot.platform === "ios") {
+    try {
+      if (!localStorage.getItem(APPEARANCE_STORAGE_KEY)) appearanceConfig.accent = "#196858";
+    } catch { /* Keep the in-memory preference. */ }
+  }
   syncAndroidDocumentZoom(clampUiZoomPercent(snapshot.settings.uiZoomPercent));
   applyTheme();
   applyAppearance();

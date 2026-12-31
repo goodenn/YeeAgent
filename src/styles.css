@@ -21650,3 +21650,30 @@ html[data-theme="dark"] .pool-warn-hint {
 #yee-muse-history p {max-width:88%;border-radius:16px;padding:10px 14px;background:var(--yee-surface,Canvas)}
 #yee-muse-history p.yee-user {margin-left:auto;background:rgba(92,101,106,.12)}
 #yee-muse-history strong {display:block;font-size:12px;color:var(--yee-secondary)}
+
+/* Keep colors local to the iOS manager, including dark-mode and custom swatches. */
+:root[data-platform="ios"] .wx-mobile {
+  --yee-action:var(--ios-action);
+  --yee-on-action:var(--ios-on-action);
+  --yee-accent:color-mix(in srgb,var(--ios-action) 60%,var(--yee-ink));
+  --wx-mob-active:color-mix(in srgb,var(--ios-action) 15%,var(--yee-surface));
+  --wx-mob-bubble-user:color-mix(in srgb,var(--ios-action) 13%,var(--yee-surface));
+}
+:root[data-platform="ios"] .wx-mobile .yee-direct-ios .group-input-row #cue-direct-send-btn {
+  background:var(--ios-action);color:var(--ios-on-action)
+}
+:root[data-platform="ios"] .wx-mobile .mobile-nav-item.active,
+:root[data-platform="ios"] .wx-mobile .settings-tab-btn.active {
+  color:var(--yee-accent);background:var(--wx-mob-active)
+}
+:root[data-platform="ios"][data-density="compact"] .wx-mobile .group-messages {gap:6px;padding:10px}
+:root[data-platform="ios"][data-density="compact"] .wx-mobile .group-msg .group-bubble,
+:root[data-platform="ios"][data-density="compact"] #yee-muse-history p {padding:7px 11px}
+:root[data-platform="ios"][data-density="compact"] .wx-mobile .account-row {padding-block:5px;min-height:44px}
+:root[data-platform="ios"][data-density="compact"] .wx-mobile .qq-group-list {gap:5px}
+@media not all and (prefers-reduced-transparency: reduce) {
+  :root[data-platform="ios"][data-perf-mode="false"] .wx-mobile .mobile-bottom-nav {
+    background:color-mix(in srgb,var(--yee-surface) 88%,transparent);
+    -webkit-backdrop-filter:blur(var(--glass-blur));backdrop-filter:blur(var(--glass-blur));
+  }
+}
