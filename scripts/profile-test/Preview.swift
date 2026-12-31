@@ -58,12 +58,10 @@ class Preview: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
       }
       visualViewport.addEventListener('resize',positionFixture);
       positionFixture();
+      window.testMuse();
       """
     }
     web.evaluateJavaScript(js) { _,err in
-      if task == "muse-focus", let file = Bundle.main.url(forResource:"muse", withExtension:"js"), let script = try? String(contentsOf:file, encoding:.utf8) {
-        self.web.evaluateJavaScript(script, in:nil, in:.defaultClient, completionHandler:nil)
-      }
       if let e = err { self.save(e.localizedDescription,key+".err") }
       DispatchQueue.main.asyncAfter(deadline:.now() + (task.hasSuffix("-focus") ? 1.3 : 0.32)) {
         self.web.evaluateJavaScript("""

@@ -18,6 +18,9 @@ script=src.split('let museKeyboardScript = #"""')[1].split('"""#')[0]
 # Use a file-only fixture in an isolated simulator test app.
 Path(sys.argv[1],"muse.js").write_text(script.replace("location.protocol !== 'https:' || !['www.muse.ai','muse.ai'].includes(location.hostname)", "location.protocol !== 'file:'"))
 PYTHON
+echo ';window.testMuse=()=>{' >>"$app/app.js"
+cat "$app/muse.js" >>"$app/app.js"
+echo '};' >>"$app/app.js"
 cp -R public/logos "$app/logos"
 xcrun --sdk iphonesimulator swiftc -parse-as-library -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target "$(uname -m)-apple-ios17.0-simulator" scripts/profile-test/Preview.swift -o "$app/Preview"
 python3 - "$app" <<'PY'
@@ -27,10 +30,13 @@ PY
 codesign --force --sign - "$app"
 xcrun simctl bootstatus "$id" -b
 xcrun simctl install "$id" "$app"
-xcrun simctl launch "$id" local.yee.preview
+sleep 10
+xcrun simctl launch --stdout=/tmp/yee-stdout --stderr=/tmp/yee-stderr "$id" local.yee.preview || true
 dir="$(xcrun simctl get_app_container "$id" local.yee.preview data)/Documents"
-for i in {1..170}; do if [[ -f "$dir/done" || -f "$dir/error" ]]; then break; fi; sleep 1; done
+for i in {1..100}; do if [[ -f "$dir/done" || -f "$dir/error" ]]; then break; fi; sleep 1; done
 cp -R "$dir/." "$out/"
 ls -l "$out"
+tail -12 /tmp/yee-stderr || true
+find "$HOME/Library/Logs/DiagnosticReports" -name 'Preview*.ips' -exec head -c 2500 {} \; || true
 cat "$out"/*focus.txt
 test -f "$dir/done"
