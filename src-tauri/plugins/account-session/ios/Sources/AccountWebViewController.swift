@@ -645,7 +645,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   function findTabs(width,bottom) {
     for (const item of document.querySelectorAll('nav,[role="navigation"],[role="tablist"],button,[role="tab"]')) {
       const first=item.getBoundingClientRect();
-      if (!first.width || first.bottom<bottom-190 || first.top>bottom) continue;
+      if (!first.width || first.bottom<bottom-190 || first.top>Math.max(bottom,innerHeight)) continue;
       for (let bar=item;bar && bar!==document.body;bar=bar.parentElement) {
         const r=bar.getBoundingClientRect();
         if (r.height>135) break;
@@ -747,7 +747,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         }
       }
     }
-    for (const bar of tabs) {set(bar,'visibility','hidden');set(bar,'pointer-events','none')}
+    for (const bar of tabs) {if(bar===toolbar)continue;set(bar,'visibility','hidden');set(bar,'pointer-events','none')}
     // Move the closest wrapper that won't clip the editor. Leave the page's own transforms intact.
     let mover=dock;
     for(let el=dock.parentElement;el && el!==document.body;el=el.parentElement) {
