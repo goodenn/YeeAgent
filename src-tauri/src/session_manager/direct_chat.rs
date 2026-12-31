@@ -4056,6 +4056,8 @@ impl SessionManager {
           } else if key.provider_id.is_muse() {
             let prompt_to_send = context_prompt.as_deref().unwrap_or(&content);
             let (auto_sw_enabled, max_switches) = mgr.muse_video_switch_config().await;
+            // An iOS direct conversation and its attachments stay with the selected profile.
+            let auto_sw_enabled = auto_sw_enabled && !cfg!(target_os = "ios");
             let mut tried_uuids: HashSet<String> = HashSet::from([key.uuid.clone()]);
             let mut switch_count = 0u8;
             if auto_sw_enabled && crate::protocol_muse::is_likely_muse_video_prompt(&content) {

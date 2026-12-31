@@ -21586,3 +21586,14 @@ html[data-theme="dark"] .pool-warn-hint {
 .wx-mobile .tpl-item:has([data-insert-tpl-id]) {flex-wrap:wrap}
 .wx-mobile .tpl-item:has([data-insert-tpl-id]) .tpl-item-main {flex:1 1 160px;min-width:0}
 .wx-mobile .tpl-item-ops:has([data-insert-tpl-id]) {margin-left:auto;flex-wrap:wrap}
+.wx-mobile .dot-header .mobile-id-line {display:flex;align-items:center;gap:5px;min-width:0;max-width:100%}
+.wx-mobile .dot-header .mobile-id-line .cue-direct-name {flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.wx-mobile .dot-header .mobile-plan {flex:none;font:600 10px/16px system-ui;color:var(--yee-secondary);background:var(--wx-mob-hover);padding:0 4px;border-radius:5px}
+.wx-mobile .dot-header .cue-direct-sub {padding-left:11px;min-width:0;max-width:100%;gap:5px}
+.wx-mobile .dot-header .cue-direct-sub .mobile-channel {font-size:10.5px}
+.wx-mobile .dot-header .cue-direct-title-col {min-width:0;overflow:hidden}
+.wx-mobile .dot-header .cue-direct-actions .direct-topics-wrap button {max-width:58px;overflow:hidden}
+@media(max-width:395px){
+ .wx-mobile .dot-header .cue-direct-sub {padding-left:0;gap:2px}
+ .wx-mobile .dot-header .cue-direct-sub .mobile-channel {font-size:10px}
+}

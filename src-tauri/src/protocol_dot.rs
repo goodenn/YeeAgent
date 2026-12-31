@@ -267,17 +267,12 @@ async fn backend_api_json(
     Ok(r) => r,
     Err(first_err) => {
       let is_transport = crate::protocol_client::is_retryable_transport_or_tls_error(&first_err);
-      let is_message_send = method == reqwest::Method::POST
-        && path.starts_with("/messaging/rooms/") && path.ends_with("/messages");
-      if is_transport {
+      let permanent = dot_frames::permanent_tls_failure(&crate::protocol_client::format_reqwest_error(&first_err));
+      if is_transport && !permanent {
         crate::protocol_client::evict_protocol_http_client(proxy_url);
       }
-      let safe_retry = if is_message_send && body.as_ref().and_then(|b| b.get("idempotency_token")).is_none() {
-        crate::protocol_client::is_pre_send_connect_or_tls_error(&first_err)
-      } else {
-        true
-      };
-      if is_transport && safe_retry {
+      // A lost response is not proof that a write failed. Reconcile via the original request id.
+      if is_transport && !permanent && (method == reqwest::Method::GET || first_err.is_connect()) {
         if let Ok(fresh_cli) =
           crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, 30)
         {
@@ -304,6 +299,10 @@ async fn backend_api_json(
       }
     }
   };
+  decode_backend_response(resp, path).await
+}
+
+async fn decode_backend_response(resp: reqwest::Response, path: &str) -> ProtocolOutcome<Value> {
   let status = resp.status();
   let ctype = resp
     .headers()
@@ -349,26 +348,65 @@ async fn backend_api_json(
 }
 
 async fn fetch_dot_profiles(
-  client: &reqwest::Client,
+  client: &mut reqwest::Client,
   proxy_url: Option<&Url>,
   session: &DotSessionInfo,
 ) -> ProtocolOutcome<Vec<DotProfile>> {
-  let val = match backend_api_json(
-    client,
-    proxy_url,
-    session,
-    reqwest::Method::GET,
-    "/tbo?limit=25&include_room_preview=false",
-    None,
-  )
-  .await
-  {
-    ProtocolOutcome::Ok(v) => v,
-    ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
-    ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
-    ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
-  };
-  ProtocolOutcome::Ok(parse_dot_profiles(&val))
+  const PATH: &str = "/tbo?limit=25&include_room_preview=false";
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(24);
+  let mut attempt = 0;
+  loop {
+    let until = deadline.min(tokio::time::Instant::now() + Duration::from_secs(9));
+    let response = tokio::time::timeout_at(until, client.get(format!("{DOT_BACKEND_API_BASE}{PATH}"))
+      .headers(build_backend_api_headers(session)).send()).await;
+    let failure = match response {
+      Ok(Ok(resp)) => {
+        let status = resp.status().as_u16();
+        if matches!(status,502|503|504) && !resp.headers().contains_key(reqwest::header::RETRY_AFTER)
+            && !resp.headers().contains_key("cf-mitigated") {
+          "网关暂时不可用"
+        } else {
+          let parsed = tokio::time::timeout_at(until,decode_backend_response(resp,PATH)).await;
+          match parsed {
+            Ok(ProtocolOutcome::Ok(v)) => {
+              let items = parse_dot_profiles(&v);
+              let empty = v.get("items").unwrap_or(&v).as_array().is_some_and(|a| a.is_empty());
+              if empty || !items.is_empty() { return ProtocolOutcome::Ok(items); }
+              "助手列表不完整"
+            }
+            Ok(ProtocolOutcome::NeedsAuth(m)) => return ProtocolOutcome::NeedsAuth(m),
+            Ok(ProtocolOutcome::FallbackWebView(m)) => return ProtocolOutcome::FallbackWebView(m),
+            Ok(ProtocolOutcome::NeedsApproval { .. }) => unreachable!(),
+            Err(_) => "读取助手列表超时",
+          }
+        }
+      }
+      Ok(Err(err)) => {
+        let details = crate::protocol_client::format_reqwest_error(&err);
+        if dot_frames::permanent_tls_failure(&details) {
+          return ProtocolOutcome::FallbackWebView("Dot 证书或协议校验失败，消息未发送。请检查网络与代理设置。".into());
+        }
+        if !crate::protocol_client::is_retryable_transport_or_tls_error(&err) {
+          return ProtocolOutcome::FallbackWebView("Dot 助手列表请求失败，消息未发送。".into());
+        }
+        if details.to_ascii_lowercase().contains("handshake") { "TLS 握手中断" }
+        else if err.is_timeout() { "连接超时" } else { "网络连接中断" }
+      }
+      Err(_) => "连接超时",
+    };
+    let failure_msg = || ProtocolOutcome::FallbackWebView(format!("Dot 查询助手时{failure}，消息未发送。请检查网络或代理后重试。"));
+    let Some(ms) = dot_frames::profile_delay_ms(attempt,rand::random::<u32>()) else { return failure_msg() };
+    let delay = Duration::from_millis(ms);
+    if tokio::time::Instant::now()+delay >= deadline { return failure_msg(); }
+    tokio::time::sleep(delay).await;
+    crate::protocol_client::evict_protocol_http_client(proxy_url);
+    // Keep the working connection for subsequent room requests, never bypass the selected proxy.
+    *client = match crate::protocol_client::build_fresh_protocol_http_client(proxy_url,240) {
+      Ok(c) => c,
+      Err(_) => return failure_msg(),
+    };
+    attempt += 1;
+  }
 }
 
 async fn create_dot_profile(
@@ -1370,8 +1408,8 @@ pub async fn fetch_dot_avatar_data_url(
   session: &DotSessionInfo,
   bound_thread_url: Option<&str>,
 ) -> Option<String> {
-  let client = build_protocol_http_client(proxy_url, 20).ok()?;
-  let ProtocolOutcome::Ok(profiles) = fetch_dot_profiles(&client, proxy_url, session).await else {
+  let mut client = build_protocol_http_client(proxy_url, 20).ok()?;
+  let ProtocolOutcome::Ok(profiles) = fetch_dot_profiles(&mut client, proxy_url, session).await else {
     return None;
   };
   let profile = select_dot_profile(&profiles, bound_thread_url)?;
@@ -4264,12 +4302,12 @@ async fn send_and_stream_with_session(
   await_media: bool,
   studio_multi_msg_grace: bool,
 ) -> ProtocolOutcome<DotSendResult> {
-  let client = match build_protocol_http_client(proxy_url, 240) {
+  let mut client = match build_protocol_http_client(proxy_url, 240) {
     Ok(c) => c,
     Err(e) => return ProtocolOutcome::FallbackWebView(e),
   };
 
-  match fetch_dot_profiles(&client, proxy_url, session).await {
+  match fetch_dot_profiles(&mut client, proxy_url, session).await {
     ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),
     ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
     ProtocolOutcome::Ok(profiles) => {
@@ -4311,6 +4349,9 @@ async fn send_and_stream_with_session(
         return room_reply;
       }
 
+      if !attachments.is_empty() {
+        return ProtocolOutcome::FallbackWebView("未能确认 Dot 附件会话，消息未发送。".into());
+      }
       if let Some(ref root_tid) = selected.active_root_thread_id {
         return send_and_stream_via_asb(
           &client,
@@ -4327,6 +4368,11 @@ async fn send_and_stream_with_session(
       return ProtocolOutcome::FallbackWebView("未能定位当前 Dot 助手的聊天房间".to_string());
     }
     ProtocolOutcome::FallbackWebView(tbo_err) => {
+      // Only an explicitly absent endpoint may use legacy discovery for a new text chat.
+      if !tbo_err.starts_with("Dot 接口 /tbo?limit=25&include_room_preview=false 返回 HTTP 404")
+          || bound_thread_url.is_some() || !attachments.is_empty() {
+        return ProtocolOutcome::FallbackWebView(tbo_err);
+      }
       let (thread_id, canonical_url) = match resolve_aeon_thread_via_asb(&client, proxy_url, session).await {
         ProtocolOutcome::Ok(pair) => pair,
         ProtocolOutcome::NeedsAuth(m) => return ProtocolOutcome::NeedsAuth(m),

@@ -59,3 +59,27 @@ mod tests {
     }
   }
 }
+
+// Only used by the profile GET, never for user message submission.
+pub(super) fn profile_delay_ms(attempt: u32, jitter: u32) -> Option<u64> {
+  let base = match attempt { 0 => 400, 1 => 1200, _ => return None };
+  Some(base + u64::from(jitter % 201))
+}
+
+pub(super) fn permanent_tls_failure(chain: &str) -> bool {
+  let lower = chain.to_ascii_lowercase();
+  ["certificate","certverify","unknownissuer","unknown issuer","unknown ca","hostname mismatch",
+   "invalid peer","badcert","unsupported protocol","wrong version number","证书"]
+    .iter().any(|s| lower.contains(*s))
+}
+
+#[cfg(test)]
+#[test]
+fn profile_lookup_retry_budget() {
+  assert!(!permanent_tls_failure("client error (Connect): tls handshake eof"));
+  assert!(permanent_tls_failure("invalid peer certificate: UnknownIssuer"));
+  assert!(permanent_tls_failure("TLS: certificate verify failed"));
+  assert_eq!(profile_delay_ms(0,0),Some(400));
+  assert_eq!(profile_delay_ms(1,200),Some(1400));
+  assert_eq!(profile_delay_ms(2,0),None);
+}

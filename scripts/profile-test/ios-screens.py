@@ -9,6 +9,26 @@ js=src.rsplit('void bootstrap();',1)[0]+"""
 window.__TAURI_INTERNALS__={invoke:async()=>null,convertFileSrc:()=>''};
 window.grow=autoResizeComposerTextarea;
 window.installKeyboard=()=>installIosViewport(()=>{});
+window.testMuse=async()=>{
+ preview('muse-chat','zh-CN','light');
+ const a=snapshot.accounts[0], calls=[], saved=window.__TAURI_INTERNALS__.invoke;
+ a.lightweightChat=false;
+ const prefs=new Map();
+ Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem:k=>prefs.get(k)??null,setItem:(k,v)=>prefs.set(k,v),removeItem:k=>prefs.delete(k)}});
+ window.__TAURI_INTERNALS__.invoke=async(cmd,args)=>{
+   if(cmd==='set_account_lightweight_chat'){calls.push(args.enabled);a.lightweightChat=args.enabled}
+   if(cmd==='switch_account')calls.push('enter');
+   return snapshot;
+ };
+ const enter=()=>callCommand('switch_account',{providerId:'muse',uuid:a.uuid});
+ await enter();
+ if(!usesNativeDirectStage(a))throw Error('Muse did not open native chat');
+ await enter();
+ a.lightweightChat=false;rememberMuseMode(a.uuid,false);await enter();
+ rememberMuseMode(a.uuid,true);a.authState='unauthenticated';await enter();
+ window.__TAURI_INTERNALS__.invoke=saved;delete window.localStorage;
+ return calls
+};
 window.clearTestDraft=()=>{delete cueDirectDrafts['dot:fixture']};
 window.emptyDot=()=>{
  preview('dot','zh-CN','light');
@@ -48,6 +68,10 @@ window.preview=(page,lang,theme)=>{
  const unreadTotal=0,anyGroupNeedsAuth=false,hasAppUpdate=false,root=document.querySelector('#app');
  modal=mobileTab===kind||kind==='start'?{kind:'none'}:['general','appearance','automation','broadcast','notifications','network'].includes(kind)?openingModal:
  {kind,account,providerFilter:'all',statusFilter:'all',rolesDraft:{},adaptersJsonDraft:'',skillContentDraft:'',skillNameDraft:'',skillDescDraft:'',tplNameDraft:'',tplDescDraft:'',serverUrl:'',confirmPassword:'',inviteCode:'',devices:[],resetEmail:'',resetCode:'',resetNewPassword:'',resetConfirmPassword:'',tab:sub||'file',fileExportPassDraft:'',fileImportPassDraft:'',lanPullAddrDraft:'',lanPullPassDraft:'',lanSharePassDraft:'',relayUrlDraft:'',selfHostedInviteDraft:'',selfHostedPassDraft:'',webdavFilenameDraft:'',webdavPassDraft:'',webdavUrlDraft:'',webdavUserDraft:'',cloudConfigImportDraft:'',selectedMembers:[],skillsDraft:[],tplStepsDraft:[],localBrainKeysDraft:[],fetchedModels:[],orderDraft:[],hiddenDraft:[],shortNameDraft:'',entryUrlDraft:'',allowedHostsDraft:'',shortcutDraft:'',tagsDraft:'',peerUuids:[],inviteUrl:'',search:'',selectedAccountKeys:[],selfHostedDevices:[],username:'',password:'',name:'Preview.png',url:'',apiKeyDraft:'',commandDraft:'',argsDraft:'',workdirDraft:'',baseUrlDraft:'',avatarUrlDraft:'',modelDraft:'',contextDraft:'',contentDraft:'',targetGroupDraft:'',renameDraft:'',sourceLabelDraft:'',fileImportJsonDraft:'',webdavSyncPassDraft:'',providerId:'muse',draft:'',proxyDraft:'',nameDraft:kind==="group"?"Demo":"默认代理池",sourceTab:sub||'sub',selectedAccounts:[],accountNodeDraft:{},subNodes:[],proxiesDraft:'',subFilterDraft:'',subUrlDraft:'',timezoneDraft:'',testTargetProviderId:'generic',members:[],selected:[],query:'',notes:[],items:[],files:[],templates:[],agents:[],titleDraft:'',bodyDraft:'',filter:'',authTab:'login',selectedKeys:[],accountKeys:[],groupNameDraft:'',entries:[],group:{members:[],id:'1',name:'Demo'}};
+ if(page==='muse-chat'){
+   account.lightweightChat=true;
+   modal={kind:'cue-auth',providerId:'muse',uuid:'fixture'};
+ }
  if(page.startsWith('dot')){
    if(page==='dotlogin')account.authState='unauthenticated';
    modal={kind:'cue-auth',providerId:'dot',uuid:'fixture'};
@@ -59,7 +83,7 @@ window.preview=(page,lang,theme)=>{
 """
 code=subprocess.run(['node_modules/.bin/esbuild','--bundle','--loader:.css=empty','--loader=ts','--resolve-extensions=.ts,.js,.json','--platform=browser','--define:import.meta.env.DEV=false','--log-level=error'],cwd='.',input=js.replace('from "./','from "./src/').replace("from './","from './src/").replace('import("./','import("./src/').replace('import "./','import "./src/'),text=True,capture_output=True)
 if code.returncode:raise Exception(code.stderr[:600])
-pages='dot dotlogin room contacts messages me general appearance automation broadcast notifications network proxy-pool proxy-pool:manual add rename dashboard group group-files group-knowledge:context group-knowledge:skills group-knowledge:roles group-knowledge:adapters brain chat-filter-config external-agents custom-provider prompt-templates notes-mobile note-editor note-picker muse-network account-groups command-palette sync sync:lan sync:webdav account confirmRelogin delete-group media-preview'.split()
+pages='dot muse-chat dotlogin room contacts messages me general appearance automation broadcast notifications network proxy-pool proxy-pool:manual add rename dashboard group group-files group-knowledge:context group-knowledge:skills group-knowledge:roles group-knowledge:adapters brain chat-filter-config external-agents custom-provider prompt-templates notes-mobile note-editor note-picker muse-network account-groups command-palette sync sync:lan sync:webdav account confirmRelogin delete-group media-preview'.split()
 out=Path(os.getenv('OUT','/tmp/shots'));out.mkdir(exist_ok=True)
 def gestures(p):
  p.set_default_timeout(3000)
@@ -148,7 +172,7 @@ def chats(p):
  for w,h,k in [(430,932,527),(320,568,248),(375,812,410),(393,852,445),(820,1180,744),(932,430,174)]:
   p.set_viewport_size(dict(width=w,height=h))
   for lang,theme in [('zh-CN','light'),('en','dark')]:
-   for name in ['dot','room']:
+   for name in ['dot','room','muse-chat']:
     p.evaluate('a=>preview(...a)',[name,lang,theme])
     for visual,pan,native,lines in [(h,0,k,1),(k+44,0,k,1),(k,77,0,4),(k,0,k,6),(h,0,0,0)]:
      r=p.evaluate("""async ([vh,pan,n,l])=>{
@@ -172,6 +196,14 @@ def chats(p):
      if w==430 and visual==k+44 and not os.getenv('FAST'):
       p.screenshot(path=out/f'{w}-{lang}-{name}-keyboard.png',clip=dict(x=0,y=0,width=w,height=k))
      count+=1
+    if name in ('dot','muse-chat'):
+     assert p.locator('.mobile-id-line .wx-hdr-presence').count()==1
+     assert p.locator('.cue-direct-sub .proto').count()==1
+     if name=='dot':
+      assert p.locator('.mobile-plan').inner_text()=='Plus'
+      if w>=430:
+       assert p.locator('.mobile-channel').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+     else: assert p.locator('#direct-switch-webview-btn').is_visible()
  print('Keyboard checks:',count)
  p.set_viewport_size(dict(width=430,height=932))
  total=0
@@ -225,6 +257,8 @@ with sync_playwright() as pw:
   p.tap('#modal-cancel-btn')
   assert p.input_value('#cue-direct-input')==expected
  p.evaluate('clearTestDraft()')
+ assert p.evaluate('testMuse()')==[True,'enter','enter','enter','enter']
+ print('PASS Muse first entry, reentry, explicit web default and login')
  print('PASS empty Dot draft, prompt, note and return')
  for w,h in [(430,932),(320,568),(375,812),(393,852),(820,1180),(932,430)][:int(os.getenv('N',6))]:
   p.set_viewport_size({'width':w,'height':h})
@@ -232,6 +266,14 @@ with sync_playwright() as pw:
    for name in pages:
     p.evaluate('a=>preview(...a)',[name,lang,theme])
     count+=1
+    if name in ('dot','muse-chat'):
+     assert p.locator('.mobile-id-line .wx-hdr-presence').count()==1
+     assert p.locator('.cue-direct-sub .proto').count()==1
+     if name=='dot':
+      assert p.locator('.mobile-plan').inner_text()=='Plus'
+      if w>=430:
+       assert p.locator('.mobile-channel').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+     else: assert p.locator('#direct-switch-webview-btn').is_visible()
     r=p.evaluate("""()=>{const a=document.querySelector('.inline-modal')||document.querySelector('.wx-mobile');
      const arr=[];for(const el of a.querySelectorAll('select,input,textarea,button,.setting-row,.modal-card,.appearance-section,.modal-footer,.pool-source-tabs,.sync-inline-row,.modal-desc,.modal-title,.settings-tab-body,.pool-source-header,.notify-sound-controls')){
       if(!el.offsetWidth||el.closest('.settings-tabs,.pool-tabs,.mobile-tabs'))continue;

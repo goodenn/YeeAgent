@@ -11910,6 +11910,17 @@ async function setModal(
   }
 }
 
+// Web is a one-off visit from chat. An explicit account setting stays in force.
+function museWebDefault(uuid: string): boolean {
+  try { return localStorage.getItem("yee.muse.web."+uuid) === "1"; }
+  catch { return true; }
+}
+function rememberMuseMode(uuid: string, native: boolean) {
+  try {
+    if (native) localStorage.removeItem("yee.muse.web."+uuid);
+    else localStorage.setItem("yee.muse.web."+uuid,"1");
+  } catch { /* Existing backend setting is still authoritative. */ }
+}
 let navSwitchGen = 0;
 
 async function callCommand(
@@ -11929,8 +11940,15 @@ async function callCommand(
       restoreScrollPosition();
     }
     try {
+      if (cmd === "switch_account" && snapshot?.platform === "ios" && args.providerId === "muse") {
+        const a = snapshot.accounts.find(a => a.providerId === "muse" && a.uuid === args.uuid);
+        if (a?.authState === "authenticated" && !a.lightweightChat && !museWebDefault(a.uuid)) {
+          await invoke("set_account_lightweight_chat", {providerId:"muse",uuid:a.uuid,enabled:true});
+          if (myGen !== navSwitchGen) return false;
+        }
+      }
       const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
-      if (myGen !== navSwitchGen) return true;
+      if (myGen !== navSwitchGen) return false;
       if (acceptSnapshot(nextSnap)) {
         syncViewModeFromSnapshot(snapshot!);
       }
@@ -18953,6 +18971,7 @@ type DirectShellConfig = {
   subHtml: string;
   presenceDotHtml?: string;
   modeSegHtml?: string;
+  dotPlan?: string;
   quotaPillHtml?: string;
   limitBannerHtml?: string;
   cueAgentBarHtml?: string;
@@ -19425,7 +19444,8 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   </div>
                 `;
               }
-              const statusPill =
+              const stopped = msg.status === "error" && msg.error === "已手动停止生成";
+              const statusPill = stopped ? `<span class="group-status-pill">${getLanguage()==="en"?"Stopped":"已停止"}</span>` :
                 msg.status === "sending"
                   ? `<span class="group-status-pill sending">${tHtml("思考中…")}</span>`
                   : msg.status === "streaming"
@@ -19455,7 +19475,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   : hasNoteActions
                     ? ""
                     : msg.status === "sending"
-                      ? `<div class="group-msg-pending">${tHtml("已建立连接，正在思考…")}</div>`
+                      ? `<div class="group-msg-pending">${getLanguage()==="en"?"Waiting for reply…":"正在等待回复…"}</div>`
                       : msg.status === "streaming"
                         ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
                         : "";
@@ -19476,7 +19496,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                     </div>`
                   : "";
               const errHtml =
-                msg.status === "error" || msg.status === "needs_auth"
+                !stopped && (msg.status === "error" || msg.status === "needs_auth")
                   ? `<div class="group-error-box">
                       ${msg.error ? `<span>${escapeHtml(tBackend(msg.error))}</span>` : ""}
                       <div class="direct-error-inline-actions">
@@ -19574,6 +19594,8 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       : "";
 
   const compactDot = isMobile && cfg.providerId === "dot";
+  const compactMuse = isMobile && cfg.providerId === "muse" && cfg.canSwitchWebView;
+  const compactChat = compactDot || compactMuse;
   const headerHtml =
     !isMobile && !cfg.isModal
       ? `
@@ -19597,14 +19619,21 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       ${cfg.limitBannerHtml ?? ""}
       `
       : `
-      <div class="group-chat-header cue-direct-header wx-mob-chat-header${compactDot ? " dot-header" : ""}">
+      <div class="group-chat-header cue-direct-header wx-mob-chat-header${compactChat ? " dot-header" : ""}">
         <div class="cue-direct-identity wx-mob-direct-ident">
           ${isMobile && cfg.isModal ? `<button id="modal-cancel-btn" class="ghost-icon-btn mobile-chat-back-btn" type="button" aria-label="${tHtml("返回")}">←</button>` : ""}
-          ${cfg.presenceDotHtml ?? ""}
+          ${compactChat ? "" : cfg.presenceDotHtml ?? ""}
           <div class="cue-direct-title-col">
-            ${compactDot ? `
-              <span class="cue-direct-name" title="${escapeHtml(cfg.displayName)}">${escapeHtml(cfg.displayName)}</span>
-              <div class="cue-direct-sub">${cfg.quotaPillHtml || cfg.subHtml || ""}${cfg.modeSegHtml || cfg.badgeHtml}</div>
+            ${compactChat ? `
+              <div class="mobile-id-line">
+                ${cfg.presenceDotHtml ?? ""}
+                <span class="cue-direct-name" title="${escapeHtml(cfg.displayName)}">${escapeHtml(cfg.displayName)}</span>
+                ${cfg.dotPlan ? `<span class="mobile-plan">${escapeHtml(cfg.dotPlan)}</span>` : ""}
+              </div>
+              <div class="cue-direct-sub">
+                <span class="mobile-channel">${compactDot ? (getLanguage()==="en"?"ChatGPT Dot":"ChatGPT Dot 原生通道") : "Muse"}</span>
+                ${compactMuse ? `<span class="wx-stage-mode-pill proto">${tHtml("⚡ 原生协议")}</span>` : cfg.modeSegHtml || cfg.badgeHtml}
+              </div>
             ` : `<div class="cue-direct-title-row">
               <span class="cue-direct-name">${escapeHtml(cfg.displayName)}</span>
               ${cfg.modeSegHtml ?? cfg.badgeHtml}
@@ -19615,8 +19644,9 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
         <div class="group-header-actions cue-direct-actions wx-mob-hdr-ops">
           <button id="direct-search-toggle-btn" class="wx-hdr-btn icon-only ${directSearchOpen ? "active" : ""}" type="button" title="${tHtml("搜索当前对话")}">${ICON_SEARCH}</button>
           ${hasTopics ? `<div class="direct-topics-wrap"><button id="direct-topics-toggle-btn" class="wx-hdr-btn ${directTopicsOpen ? "active" : ""}" type="button" title="${tHtml("历史话题")}">${tHtml("话题({0})", archivedTopics.length)}</button>${topicsPopoverHtml}</div>` : ""}
-          ${isPluginAgentStage ? "" : `<button id="cue-direct-new-topic-btn" aria-label="${tHtml("新对话")}" class="wx-hdr-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${compactDot ? ICON_EDIT : tHtml("新对话")}</button>`}
+          ${isPluginAgentStage ? "" : `<button id="cue-direct-new-topic-btn" aria-label="${tHtml("新对话")}" class="wx-hdr-btn" type="button" ${!canNewTopic || cueStageBusy ? "disabled" : ""}>${compactChat ? ICON_EDIT : tHtml("新对话")}</button>`}
           ${cfg.extraHeaderActionsHtml}
+          ${compactMuse ? `<button id="direct-switch-webview-btn" class="wx-hdr-btn" type="button" ${cueStageBusy ? "disabled" : ""}>${tHtml("网页")}</button>` : ""}
           ${cfg.logoutBtnHtml ?? ""}
           ${cfg.isModal && !isMobile ? `<button id="modal-cancel-btn" class="ghost-icon-btn" type="button" aria-label="${tHtml("关闭")}">✕</button>` : ""}
         </div>
@@ -20013,6 +20043,9 @@ function renderNativeDirectStageCard(
       subHtml,
       presenceDotHtml,
       modeSegHtml,
+      dotPlan: isDot ? [acc.quotaDetail?.planLabel, acc.quotaDetail?.planValue, acc.quotaText]
+        .map(v => v?.trim().match(/^(Plus|Pro(?: Lite)?|Free|Team|Business|Enterprise|Edu|Go)(?=\s|·|$)/i)?.[1])
+        .find(Boolean) : undefined,
       quotaPillHtml,
       limitBannerHtml,
       cueAgentBarHtml,
@@ -20030,7 +20063,9 @@ function renderNativeDirectStageCard(
       emptyTitle: isPureNative
         ? t("{0} 原生单聊已就绪", localizeProviderShortName(provider))
         : t("{0} 原生轻量单聊已就绪", localizeProviderShortName(provider)),
-      emptyDesc: isCue
+      emptyDesc: acc.providerId === "muse" && isMobilePlatform(state.platform)
+        ? (getLanguage()==="en" ? "Use Web for earlier conversations and Muse tools." : "直接输入消息开始聊天。查看网页历史或使用 Muse 的完整功能，请点右上角「网页」。")
+        : isCue
         ? t("直接发送消息即可与当前账号一对一对话，支持流式协议回复；也可切到左侧「群聊」多模型协同。")
         : isXiaodou
           ? t("已直连小豆 App 原生协议，支持实时流式单聊与多 Agent 群聊协作；无需打开任何网页。")
@@ -31768,11 +31803,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const targetPid = resolveElementProviderId(btn, provider.id);
       const enabled = btn.dataset.lightweightEnabled !== "1";
       cueStageError = "";
-      await callCommand("set_account_lightweight_chat", {
+      const changed = await callCommand("set_account_lightweight_chat", {
         providerId: targetPid,
         uuid,
         enabled,
       });
+      if (changed && state.platform === "ios" && targetPid === "muse") rememberMuseMode(uuid,enabled);
     });
   });
 
@@ -35344,6 +35380,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             uuid: currentModal.account.uuid,
             enabled: Boolean(currentModal.lightweightChat),
           });
+          if (saved && state.platform === "ios" && currentModal.account.providerId === "muse")
+            rememberMuseMode(currentModal.account.uuid, Boolean(currentModal.lightweightChat));
         }
         if (saved && pluginsBridge && (currentModal.kind === "add" || currentModal.kind === "rename")) {
           const targetPid = currentModal.kind === "add" ? currentModal.providerId : currentModal.account.providerId;

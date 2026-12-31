@@ -16,7 +16,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     info = plistlib.loads(z.read(f"{app}/Info.plist"))
     assert info["CFBundleIdentifier"] == "com.yeenexus.yeeagent"
     assert info["CFBundleDisplayName"] == "YeeAgent"
-    assert info["CFBundleShortVersionString"] == "0.10.10"
+    assert info["CFBundleShortVersionString"] == "0.10.11"
     assert set(info["UIDeviceFamily"]) == {1, 2}, "Expected both iPhone and iPad"
     print("Verified", info["CFBundleShortVersionString"], "iPhone + iPad")
     minimum = tuple(map(int, info["MinimumOSVersion"].split(".")))
