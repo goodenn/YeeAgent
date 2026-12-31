@@ -2,6 +2,7 @@ const APP_COMMANDS: &[&str] = &[
   "get_manager_state",
   "mark_manager_ui_painted",
   "select_provider",
+  "set_provider_visibility",
   "add_account",
   "rename_account",
   "test_account_proxy",

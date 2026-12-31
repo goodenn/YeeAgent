@@ -17049,28 +17049,28 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                                   ? t("已限额")
                                   : isCustom
                                     ? t("免校验")
-                                    : t("正常");
+                                    : acc.authState !== "authenticated" ? t("待验证登录") : t("正常");
                           const statusCls =
                             (!isCustom && acc.authState === "logged_out") || err
                               ? "err"
-                              : pres.state === "limited"
+                              : pres.state === "limited" || (!isCustom && acc.authState !== "authenticated")
                                 ? "warn"
                                 : "ok";
                           return `
                             <tr>
-                              <td>
+                              <td class="dash-account">
                                 <div class="dash-acc-cell">
                                   <span class="wx-brand-tag">${escapeHtml(prov ? localizeProviderShortName(prov) : acc.providerId)}</span>
-                                  <span>${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+                                  <span class="dash-account-alias">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
                                 </div>
                               </td>
-                              <td><span class="dash-status-pill ${statusCls}">${escapeHtml(statusTxt)}</span></td>
-                              <td>
+                              <td class="dash-status" data-label="${tHtml("登录态")}"><span class="dash-status-pill ${statusCls}">${escapeHtml(statusTxt)}</span></td>
+                              <td class="dash-quota" data-label="${tHtml("额度 / 重置")}">
                                 <div>${escapeHtml(acc.quotaText ? tBackend(acc.quotaText) : pres.state === "limited" ? t("已耗尽") : "—")}</div>
                                 ${pres.resetText ? `<div class="dash-sub-note">${tHtml("重置: {0}", escapeHtml(pres.resetText))}</div>` : ""}
                               </td>
-                              <td><span class="dash-cookie-pill ${ck?.tone ?? "normal"}">${escapeHtml(isCustom ? t("不校验") : ck?.shortText ?? (acc.authState === "logged_out" ? t("未登录") : t("有效/未知")))}</span></td>
-                              <td>
+                              <td class="dash-cookie" data-label="${tHtml("Cookie 有效期")}"><span class="dash-cookie-pill ${ck?.tone ?? "normal"}">${escapeHtml(isCustom ? t("不校验") : ck?.shortText ?? (acc.authState === "logged_out" ? t("未登录") : t("有效/未知")))}</span></td>
+                              <td class="dash-actions">
                                 <div class="dash-ops-cell">
                                   <button class="mini-btn" data-dash-switch-provider="${escapeHtml(acc.providerId)}" data-dash-switch-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("切换")}</button>
                                   <button class="mini-btn danger" data-provider-id="${escapeHtml(acc.providerId)}" data-remove-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("移除")}</button>

@@ -71,10 +71,32 @@ func remove(_ id: UUID) throws {
   }
 }
 
+// Exercise the real stylesheet with a narrow viewport in WebKit, using only dummy data.
+func testMobileLayout() throws {
+  let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+  let fixture = root.appendingPathComponent("scripts/profile-test/mobile-layout-fixture.html")
+  for width in [320, 375, 393, 430, 820] {
+    let view = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 900))
+    let loader = Loader()
+    view.navigationDelegate = loader
+    let _: Void = try waitFor { callback in
+      loader.completion = callback
+      view.loadFileURL(fixture, allowingReadAccessTo: root)
+    }
+    let result: Any = try waitFor { callback in
+      view.callAsyncJavaScript("return document.querySelector('#result').textContent", arguments: [:], in: nil, in: .page, completionHandler: callback)
+    }
+    let observed = result as? String ?? ""
+    guard observed == "PASS layout \(width)" else { throw TestFailure.assertion("Mobile layout \(width): \(observed)") }
+    print(observed)
+  }
+}
+
 @main
 struct WebKitTests {
   static func main() throws {
     _ = NSApplication.shared
+    try testMobileLayout()
     let origin = URL(string: "http://127.0.0.1:8765/")!
     let a = UUID(), b = UUID()
     defer { try? remove(a); try? remove(b) }

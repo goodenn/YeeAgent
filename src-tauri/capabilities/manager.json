@@ -10,6 +10,7 @@
     "allow-get-manager-state",
     "allow-mark-manager-ui-painted",
     "allow-select-provider",
+    "allow-set-provider-visibility",
     "allow-add-account",
     "allow-rename-account",
     "allow-test-account-proxy",

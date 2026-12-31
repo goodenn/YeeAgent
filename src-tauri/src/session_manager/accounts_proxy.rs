@@ -4288,6 +4288,7 @@ impl SessionManager {
     if !visible && locked.selected_provider_id == provider_id {
       if let Some(p) = all_provider_infos().into_iter().find(|p| p.enabled && !locked.store.settings.provider_hidden(p.id.as_str())) { locked.selected_provider_id = p.id; }
     }
+    self.mark_store_dirty();
     Ok(Self::snapshot_from_locked(&locked))
   }
 

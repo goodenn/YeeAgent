@@ -1,0 +1,7 @@
+# YeeAgent 0.10.1 — iOS community
+- Based on the same 0.10.0 upstream community merge; no ads or official telemetry reintroduced; same bundle identifier and iOS 17.0 deployment.
+- Fixes the platform visibility manager command's missing Tauri application manifest and local manager capability entry. The command is still inaccessible from account webviews. Disabling a platform retains existing accounts.
+- Separates account sign-in state from a pause in background checking. An unrelated or app-originated forbidden request stops additional background probes rather than marking the entire account logged out. A real rate-limit response, authoritative authentication restriction, main-frame challenge, or verified identity mismatch still pauses automatic activity and needs manual review. No automatic retry or verification bypass.
+- Auto-generated native display names update after confirmed sign-in; a verified email is used when available, otherwise the signed-in label is shown. Manual aliases and profile data remain unchanged.
+- Phone settings use responsive rows and nonbreaking short controls. The quota/status dashboard is an account-card grid on narrow screens and remains a table on wider screens. Unknown login state is labeled as such instead of healthy.
+- Node regression fixtures, Swift policy and WebKit storage checks, and WebKit mobile-layout fixtures run before unsigned IPA compilation. Real iPhone login, platform toggle and visual acceptance remain necessary.

@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-CN" data-platform="ios"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../../src/styles.css">
+<style>body{margin:0} .fixture{width:100%;height:auto;min-height:100vh;padding:12px;box-sizing:border-box} .fixture>.modal-card{width:100%;height:auto;max-height:none} .fixture .settings-tab-body{overflow:visible}</style>
+</head><body><main class="wx-mobile fixture">
+<div class="modal-card settings-modal-card"><div class="settings-tab-body">
+<div class="appearance-section"><div class="appearance-row-head"><div><div class="appearance-title">消息列表排序</div><div class="appearance-sub">有新消息自动跳到最上方；置顶会话始终优先</div></div>
+<div class="appearance-seg"><button class="appearance-seg-btn">固定顺序</button><button class="appearance-seg-btn active">新消息置前</button></div></div></div>
+<label class="setting-row"><span class="setting-label">已是默认语言时互译为（含输入框）</span><select class="modal-input setting-select"><option>English (en)</option><option>AI 助手协议翻译（支持全部 Agent 账号）</option></select></label>
+</div></div>
+<div class="modal-card dashboard-modal-card">
+<div class="dash-table-wrap"><table class="dash-table"><thead><tr><th>平台 / 账号</th><th>登录态</th><th>额度 / 重置</th><th>Cookie 有效期</th><th>操作</th></tr></thead><tbody>
+<tr><td class="dash-account"><div class="dash-acc-cell"><span class="wx-brand-tag">Muse</span><span class="dash-account-alias">已登录账号</span></div></td><td class="dash-status" data-label="登录态"><span class="dash-status-pill ok">正常</span></td><td class="dash-quota" data-label="额度 / 重置"><div>—</div></td><td class="dash-cookie" data-label="Cookie 有效期"><span class="dash-cookie-pill">有效/未知</span></td><td class="dash-actions"><div class="dash-ops-cell"><button class="mini-btn">切换</button><button class="mini-btn danger">移除</button></div></td></tr>
+<tr><td class="dash-account"><div class="dash-acc-cell"><span class="wx-brand-tag">Hark</span><span class="dash-account-alias">really-long-test-account-email-address@fixture.invalid</span></div></td><td class="dash-status" data-label="登录态"><span class="dash-status-pill ok">正常</span></td><td class="dash-quota" data-label="额度 / 重置"><div>—</div></td><td class="dash-cookie" data-label="Cookie 有效期"><span class="dash-cookie-pill">有效/未知</span></td><td class="dash-actions"><div class="dash-ops-cell"><button class="mini-btn">切换</button><button class="mini-btn danger">移除</button></div></td></tr>
+</tbody></table></div></div>
+</main><pre id="result"></pre><script>
+const errors=[];const checks=[...document.querySelectorAll('.appearance-seg-btn,.dash-ops-cell .mini-btn')];
+for(const el of checks){const r=document.createRange();r.selectNodeContents(el);if(new Set([...r.getClientRects()].map(x=>Math.round(x.top))).size!==1||el.scrollWidth>el.clientWidth+1) errors.push('button wrap '+el.textContent);}
+if(innerWidth<=640){
+ const alias=document.querySelector('.dash-account-alias');const range=document.createRange();range.selectNodeContents(alias);
+ if(new Set([...range.getClientRects()].map(x=>Math.round(x.top))).size!==1)errors.push('short alias wrap');
+ if(getComputedStyle(document.querySelector('.dash-table tbody tr:last-child')).display!=='grid')errors.push('dashboard not responsive');
+}
+for(const el of document.querySelectorAll('.modal-card,.dash-table-wrap,.dash-table td,.appearance-row-head,.setting-row')){if(el.scrollWidth>el.clientWidth+2)errors.push('overflow '+el.className);}
+document.querySelector('#result').textContent=errors.length?'FAIL '+errors.join('; '):'PASS layout '+innerWidth;
+</script></body></html>

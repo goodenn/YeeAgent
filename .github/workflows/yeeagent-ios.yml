@@ -48,6 +48,7 @@ jobs:
         timeout-minutes: 8
         run: |
           node scripts/profile-test/muse-identity-tests.mjs
+          node scripts/profile-test/v0101-regressions.mjs
           swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
           /tmp/yeeagent-safety-tests
           python3 scripts/profile-test/server.py > /tmp/yeeagent-profile-test.log 2>&1 &

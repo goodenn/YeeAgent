@@ -21107,3 +21107,37 @@ html[data-theme="dark"] .pool-warn-hint {
 .yee-platform-tip { padding: 10px 14px; margin: 0; font-size: 12px; color: var(--text-sub); line-height: 1.45; }
 .yee-platform-row { cursor: pointer; }
 .yee-platform-row input[type="checkbox"] { flex: 0 0 auto; width: 19px; height: 19px; accent-color: var(--yee-accent, #245d9b); }
+
+/* YeeAgent mobile layout: don't squeeze desktop columns or short labels into a phone. */
+.wx-mobile .modal-card { min-width: 0; box-sizing: border-box; }
+.wx-mobile .appearance-row-head { flex-wrap: wrap; align-items: flex-start; }
+.wx-mobile .appearance-row-head > :first-child { flex: 1 1 180px; min-width: 0; }
+.wx-mobile .appearance-seg { max-width: 100%; flex: 0 1 auto; flex-wrap: wrap; }
+.wx-mobile .appearance-seg-btn,
+.wx-mobile .modal-footer .btn,
+.wx-mobile .dash-ops-cell .mini-btn,
+.wx-mobile .dash-filter-group .wx-tool-chip { white-space: nowrap; flex-shrink: 0; }
+.wx-mobile .setting-row { flex-wrap: wrap; min-width: 0; }
+.wx-mobile .setting-label { overflow-wrap: anywhere; word-break: normal; }
+.wx-mobile .setting-row .setting-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.wx-mobile .setting-row:has(.setting-select) .setting-label { flex: 1 1 136px; }
+.wx-mobile .dash-acc-cell { min-width: 0; }
+.wx-mobile .dash-account-alias { min-width: 0; overflow-wrap: anywhere; word-break: normal; }
+.wx-mobile .dash-acc-cell .wx-brand-tag { flex: 0 0 auto; white-space: nowrap; }
+.wx-mobile .dash-alert-info { flex-wrap: wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .wx-mobile .settings-modal-card .appearance-row-head > :first-child { flex-basis: 100%; }
+  .wx-mobile .settings-modal-card .appearance-seg { align-self: flex-start; }
+  .wx-mobile .setting-row:has(.setting-select) .setting-label { flex-basis: 100%; }
+  .wx-mobile .setting-row .setting-select { width: 100%; }
+  .wx-mobile .dash-table-wrap { flex: 0 0 auto; min-height: 0; max-height: none; border: 0; overflow: visible; }
+  .wx-mobile .dash-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .wx-mobile .dash-table, .wx-mobile .dash-table tbody { display: block; width: 100%; }
+  .wx-mobile .dash-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 12px; border: 1px solid var(--wx-border); border-radius: 10px; margin-bottom: 8px; }
+  .wx-mobile .dash-table td { display: block; min-width: 0; padding: 0; border: 0; overflow-wrap: anywhere; word-break: normal; }
+  .wx-mobile .dash-table .dash-account, .wx-mobile .dash-table .dash-actions { grid-column: 1 / -1; }
+  .wx-mobile .dash-table td[data-label]::before { content: attr(data-label); display: block; color: var(--wx-text-sub); font-size: 11px; margin-bottom: 4px; }
+  .wx-mobile .dash-table .dash-actions { display: flex; justify-content: flex-end; }
+  .wx-mobile .dash-ops-cell { flex-wrap: wrap; }
+  .wx-mobile .dash-ops-cell .mini-btn { min-height: 34px; padding-inline: 12px; }
+}
