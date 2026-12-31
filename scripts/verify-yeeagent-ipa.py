@@ -1,4 +1,6 @@
 """Check package contents; this does not substitute for a real device installation."""
+import json
+from pathlib import Path
 import plistlib
 import struct
 import sys
@@ -16,7 +18,8 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     info = plistlib.loads(z.read(f"{app}/Info.plist"))
     assert info["CFBundleIdentifier"] == "com.yeenexus.yeeagent"
     assert info["CFBundleDisplayName"] == "YeeAgent"
-    assert info["CFBundleShortVersionString"] == "0.10.11"
+    config = Path(__file__).resolve().parents[1] / "src-tauri" / "tauri.ios.conf.json"
+    assert info["CFBundleShortVersionString"] == json.loads(config.read_text(encoding="utf-8"))["version"]
     assert set(info["UIDeviceFamily"]) == {1, 2}, "Expected both iPhone and iPad"
     print("Verified", info["CFBundleShortVersionString"], "iPhone + iPad")
     minimum = tuple(map(int, info["MinimumOSVersion"].split(".")))
