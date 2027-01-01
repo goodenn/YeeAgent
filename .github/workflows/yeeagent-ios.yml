@@ -2,7 +2,7 @@ name: YeeAgent iOS (Community)
 on:
   workflow_dispatch:
   push:
-    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113', 'yeeagent-ios-0115']
+    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113', 'yeeagent-ios-0115', 'yeeagent-ios-n011-ci']
     paths-ignore: ['**.md']
 permissions:
   contents: read
