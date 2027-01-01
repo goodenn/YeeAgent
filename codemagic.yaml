@@ -5,7 +5,7 @@
 # (src-tauri/tauri.conf.json). No code signing; the IPA is unsigned.
 workflows:
   ios-unsigned:
-    name: iOS unsigned IPA (community)
+    name: N02.2 iOS validation (community)
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
@@ -40,9 +40,85 @@ workflows:
           xcodegen --version
       - name: Install JS dependencies
         script: npm ci
-      - name: Build unsigned IPA
+      - name: Validate N01.1 and N02.2 and build unsigned IPA
         script: |
           source "$HOME/.cargo/env"
-          bash scripts/build-ios-ipa.sh
+          python3 -u - <<'N022_PY'
+          import os, signal, subprocess, sys, pathlib, shutil, zipfile, datetime, json
+          checks = {
+            "00-environment": "test ! -e src-tauri/src/extensions_local/mod.rs\ntest -z \"$DIEHAO_SERVER_URL$DIEHAO_PRO_PUBLIC_KEY_B64$MAAM_RELAY_URL\"\nxcodebuild -version\nuname -m\ngit rev-parse HEAD\nrustc -Vv\nrustup target list --installed\nrustup component list --installed\nxcrun --sdk iphoneos --show-sdk-version\nnode -v\nswiftc --version\nls src-tauri/plugins/account-session/ios/Sources/Native/*.swift",
+            "01-dot-frames": "printf '#[path=\"%s/src-tauri/src/dot_frames.rs\"] mod frames;\\n' \"$PWD\" >/tmp/dot_frames_test.rs\nrustc --edition 2021 --test /tmp/dot_frames_test.rs -o /tmp/yee-dot-test\n/tmp/yee-dot-test",
+            "02-Swift-parse": "swiftc -parse src-tauri/plugins/account-session/ios/Sources/*.swift src-tauri/plugins/account-session/ios/Sources/Native/*.swift",
+            "03-Native-lifecycle": "swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/Native/NativeAccountBridge.swift scripts/profile-test/native-accounts.swift -o /tmp/yeeagent-native-accounts\n/tmp/yeeagent-native-accounts",
+            "04-test-ios-direct": "node scripts/test-ios-direct.mjs",
+            "05-muse-identity-tests": "node scripts/profile-test/muse-identity-tests.mjs",
+            "06-ios-014": "node scripts/profile-test/ios-014.mjs",
+            "07-v0101-regressions": "node scripts/profile-test/v0101-regressions.mjs",
+            "08-ios-015": "node scripts/profile-test/ios-015.mjs",
+            "09-profile-safety": "swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift src-tauri/plugins/account-session/ios/Sources/MuseNavigation.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests\n/tmp/yeeagent-safety-tests",
+            "10-WebKit-storage": "python3 scripts/profile-test/server.py > /tmp/yeeagent-profile-test.log 2>&1 &\nserver=$!\ntrap 'kill \"$server\" 2>/dev/null || true' EXIT\nfor i in $(seq 1 20); do\n  if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi\n  sleep 1\ndone\ncurl -fsS http://127.0.0.1:8765/ >/dev/null || { cat /tmp/yeeagent-profile-test.log; exit 1; }\nswiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit\n/tmp/yeeagent-webkit-tests",
+            "11-iOS-build": "bash scripts/build-ios-ipa.sh",
+            "12-test-ios-direct": "node scripts/test-ios-direct.mjs",
+            "13-ios-reads": "python3 scripts/profile-test/ios-reads.py",
+            "14-native-accounts": "python3 scripts/profile-test/native-accounts.py",
+            "15-WebKit-layout": "swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift src-tauri/plugins/account-session/ios/Sources/ProfileCookieStore.swift scripts/profile-test/muse-store.swift scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit\n/tmp/yee-layout",
+            "16-verify-IPA": "python3 scripts/verify-yeeagent-ipa.py src-tauri/target/ios/YeeAgent-ios-unsigned.ipa\ncd src-tauri/target/ios\nshasum -a 256 YeeAgent-ios-unsigned.ipa > SHA256SUMS.txt"
+          }
+          out = pathlib.Path("n022-logs")
+          out.mkdir(exist_ok=True)
+          result = {}
+          def save_logs():
+              (out / 'results.json').write_text(json.dumps(result, indent=2))
+              with zipfile.ZipFile('N022-macOS-logs.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+                  for f in sorted(out.iterdir()):
+                      z.write(f, f.name)
+          for name, command in checks.items():
+              if name == '16-verify-IPA' and not pathlib.Path('src-tauri/target/ios/YeeAgent-ios-unsigned.ipa').is_file():
+                  result[name] = {'status':'NOT RUN - no IPA'}
+                  print(name, result[name], flush=True)
+                  save_logs()
+                  continue
+              print('>>>',name,command,sep='\n',flush=True)
+              (out / (name+'.sh')).write_text(command+'\n')
+              start = datetime.datetime.now(datetime.timezone.utc)
+              log = out / (name+'.log')
+              with log.open('wb') as stream:
+                  p = subprocess.Popen(['/bin/bash', '-eo', 'pipefail', '-c', command], stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+                  try:
+                      limit=2400 if name=='11-iOS-build' else (180 if name.startswith('15-') else 480)
+                      for elapsed in range(0,limit,60):
+                          try:
+                              code=p.wait(timeout=60)
+                              break
+                          except subprocess.TimeoutExpired:
+                              print(name,elapsed+60,'s, log bytes',log.stat().st_size,flush=True)
+                      else:
+                          raise subprocess.TimeoutExpired(name,limit)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(p.pid,signal.SIGKILL)
+                      p.wait()
+                      code=124
+              if name=='11-iOS-build':
+                  with (out/'symbols.log').open('wb') as report:
+                      subprocess.run(['/bin/bash','-c', '''for lib in src-tauri/target/aarch64-apple-ios/release/libmulti_agent_account_manager_lib.a src-tauri/target/ios/Build/*.app/*; do
+                        if test -f "$lib" && file "$lib" | grep -Eq 'Mach-O|archive'; then
+                          echo "$lib"
+                          xcrun nm "$lib" 2>/dev/null | grep 'init_plugin_account_session'
+                        fi
+                      done'''],stdout=report,stderr=subprocess.STDOUT)
+              if name=='10-WebKit-storage' and pathlib.Path('/tmp/yeeagent-profile-test.log').exists():
+                  shutil.copyfile('/tmp/yeeagent-profile-test.log',out/'server.log')
+              result[name]={'exit':code, 'started':start.isoformat(), 'seconds':round((datetime.datetime.now(datetime.timezone.utc)-start).total_seconds(),2)}
+              save_logs()
+              data=log.read_bytes()
+              if len(data)>200000:
+                  data=b'Full command output is in N022-macOS-logs.zip\n'+data[-75000:]
+              print(data.decode('utf-8','replace'),flush=True)
+              print('<<<',name,'exit',code,flush=True)
+          print(json.dumps(result,indent=2))
+          sys.exit(int(any(x.get('exit') != 0 for x in result.values())))
+          N022_PY
     artifacts:
       - src-tauri/target/ios/*.ipa
+      - src-tauri/target/ios/SHA256SUMS.txt
+      - N022-macOS-logs.zip
