@@ -11,8 +11,8 @@ const script = swift.split('let museKeyboardScript = #"""')[1].split('"""#')[0];
 function fixture({width=430, height=422, gap=100, zoom=1, pan=0, lines=1, type="div", host="muse.ai",
                   combined=false, clip=false, split=false, inline=false, noFocus=false, opaque=false}={}) {
   const u=1/zoom, W=width*u, H=height*u;
-  let raf=0, callback=null;
-  const events={};
+  let raf=0, callback=null, nextTimer=0, now=0;
+  const events={}, timers=new Map(), cancelledRafs=[];
   const vv={width:W,height:H,offsetLeft:0,offsetTop:pan,scale:zoom,addEventListener(k,f){events[k]=f}};
   const doc={};
   class Node {
@@ -68,7 +68,10 @@ function fixture({width=430, height=422, gap=100, zoom=1, pan=0, lines=1, type="
   const win={visualViewport:vv,addEventListener:(k,f)=>events[k]=f};
   const env={window:win,document:doc,location:new URL("https://"+host+"/"),innerHeight:H,
     ResizeObserver:class{disconnect(){} observe(){}},MutationObserver:class{observe(){}},
-    clearTimeout(){},setTimeout(){},requestAnimationFrame(cb){callback=cb;return ++raf},cancelAnimationFrame(){callback=null},
+    clearTimeout(id){timers.delete(id)},
+    setTimeout(cb,ms){const id=++nextTimer;timers.set(id,{at:now+Math.max(0,ms),cb});return id},
+    requestAnimationFrame(cb){callback=cb;return ++raf},
+    cancelAnimationFrame(id){cancelledRafs.push(id);callback=null},
     getComputedStyle:el=>({translate:el.prop("translate")||"none",transform:el.prop("transform")||"none",
       position:"relative",clipPath:"none",contain:"none",overflowY:clip&&el===footer?"hidden":"visible"}),
     CSS:{supports:()=>!opaque}};
@@ -77,7 +80,19 @@ function fixture({width=430, height=422, gap=100, zoom=1, pan=0, lines=1, type="
     if(h!==undefined)win.yeeMuseKeyboard(h,width);
     const fn=callback;callback=null;fn?.();
   }
-  return {win,doc,row,tabs,field,peers,events,footer,tick,env,delta:()=>Math.round((pan+H-row.getBoundingClientRect().bottom)/u)};
+  function advance(ms) {
+    const target=now+ms;
+    while (true) {
+      let nextId=null, nextAt=Infinity;
+      for (const [id,entry] of timers) if (entry.at<=target && entry.at<nextAt) { nextAt=entry.at; nextId=id; }
+      if (nextId===null) break;
+      now=nextAt;
+      const entry=timers.get(nextId); timers.delete(nextId); entry.cb();
+    }
+    now=target;
+  }
+  return {win,doc,row,tabs,field,peers,events,footer,tick,advance,timers,cancelledRafs,
+    hasRaf:()=>callback!==null,env,delta:()=>Math.round((pan+H-row.getBoundingClientRect().bottom)/u)};
 }
 
 for (const lines of [1,2,3]) {
@@ -125,6 +140,67 @@ for (const opt of [{type:"search"},{type:"password"},{gap:260},{width:800},{zoom
 const modal=fixture();modal.row.tag="dialog";modal.tick(422);assert.equal(modal.delta(),100);
 assert.equal(fixture({host:"muse.ai.invalid"}).win.yeeMuseKeyboard,undefined);
 console.log("PASS 14 simulated keyboard layouts, recovery and 7 exclusion cases");
+{
+  // 1) Normal frame runs immediately via tick and settles single 310ms calibration.
+  const normal=fixture();
+  normal.tick(422);
+  assert.equal(normal.delta(),7);
+  assert.equal(normal.tabs.prop("visibility"),"hidden");
+  assert.equal(normal.hasRaf(),false);
+  assert.equal(normal.timers.size,1);
+  normal.advance(310);
+  assert.equal(normal.delta(),7);
+  assert.equal(normal.timers.size,0);
+  // 2) Paused rAF (non-zero handle) falls back at 310ms, cancels stale rAF, and restores on close.
+  const paused=fixture();
+  paused.win.yeeMuseKeyboard(422,430);
+  assert.equal(paused.hasRaf(),true);
+  assert.equal(paused.timers.size,1);
+  paused.advance(250);
+  assert.equal(paused.delta(),100);
+  paused.advance(60);
+  assert.equal(paused.delta(),7);
+  assert.equal(paused.tabs.prop("visibility"),"hidden");
+  assert.equal(paused.hasRaf(),false);
+  assert.ok(paused.cancelledRafs.length>=1);
+  paused.win.yeeMuseKeyboard(0,430);
+  paused.advance(310);
+  assert.equal(paused.delta(),100);
+  assert.equal(paused.tabs.prop("visibility"),"");
+  // 3) Continuous updates during paused rAF keep single timer without starvation.
+  const burst=fixture();
+  burst.advance(310);
+  burst.win.yeeMuseKeyboard(422,430);
+  burst.advance(100);
+  burst.events.input({isComposing:false});
+  assert.equal(burst.timers.size,1);
+  burst.advance(100);
+  burst.win.yeeMuseKeyboard(422,430);
+  assert.equal(burst.timers.size,1);
+  assert.equal(burst.delta(),100);
+  burst.advance(110);
+  assert.equal(burst.delta(),7);
+  assert.equal(burst.tabs.prop("visibility"),"hidden");
+  assert.equal(burst.hasRaf(),false);
+  assert.equal(burst.timers.size,0);
+  // 4) pagehide cancels pending rAF + timer, restores layout, and suppresses late sync.
+  const hide=fixture();
+  hide.win.yeeMuseKeyboard(422,430);
+  hide.advance(310);
+  assert.equal(hide.delta(),7);
+  hide.win.yeeMuseKeyboard(422,430);
+  assert.equal(hide.hasRaf(),true);
+  assert.equal(hide.timers.size,1);
+  hide.events.pagehide();
+  assert.equal(hide.hasRaf(),false);
+  assert.equal(hide.timers.size,0);
+  assert.equal(hide.delta(),100);
+  assert.equal(hide.tabs.prop("visibility"),"");
+  hide.advance(1000);
+  assert.equal(hide.delta(),100);
+  assert.equal(hide.tabs.prop("visibility"),"");
+}
+console.log("PASS 4 museKeyboardScript scheduler cases (normal, paused rAF, burst, pagehide)");
 
 // Exercise the real gesture state machine with a controllable animation clock.
 const viewport=fs.readFileSync("src/iosViewport.ts","utf8");

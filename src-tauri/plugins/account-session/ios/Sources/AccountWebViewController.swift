@@ -625,7 +625,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   if (location.protocol !== 'https:' || !['www.muse.ai','muse.ai'].includes(location.hostname)) return;
   const vv = window.visualViewport;
   if (!vv) return;
-  let nativeHeight = 0, raf = 0, timer = 0, original = [];
+  let nativeHeight = 0, raf = null, timer = 0, original = [];
   function restore() {
     for (const [el, prop, value, priority] of original.reverse()) {
       if (value) el.style.setProperty(prop,value,priority);
@@ -871,7 +871,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
   let nativeWidth=0;
   function sync() {
-    raf=0;
+    raf=null;
     restore();
     const width=vv.width;
     // UIKit reports points. visualViewport reports CSS px and can be panned
@@ -892,10 +892,16 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if (!field) {previous=null;resize.disconnect();observing=null;return}
     dockEditor(field,width,bottom,unit);
   }
+  function runFallback() {
+    timer=0;
+    if (raf!==null) { cancelAnimationFrame(raf); raf=null; }
+    sync();
+  }
   function update() {
-    if (!raf) raf=requestAnimationFrame(sync);
+    if (raf!==null) return;
+    raf=requestAnimationFrame(sync);
     clearTimeout(timer);
-    timer=setTimeout(()=>{if(!raf) raf=requestAnimationFrame(sync)},310);
+    timer=setTimeout(runFallback,310);
   }
   // Streaming a response can mutate the transcript for every token. Only
   // remeasure if the editor/footer itself changes, not the whole transcript.
@@ -923,7 +929,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   },true);
   window.addEventListener('pagehide',()=>{
     composing=false;
-    cancelAnimationFrame(raf);raf=0;clearTimeout(timer);
+    if (raf!==null) { cancelAnimationFrame(raf); raf=null; }
+    clearTimeout(timer);timer=0;
     nativeHeight=nativeWidth=0;resize.disconnect();observing=null;previous=null;restore();
   });
   update();

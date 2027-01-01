@@ -36,6 +36,64 @@ private final class LayoutPageLoader: NSObject, WKNavigationDelegate {
 
 @main
 struct MuseLayoutTest {
+  @MainActor private static func waitUntil(
+    timeoutMs: Int = 2000,
+    intervalMs: UInt64 = 50,
+    in web: WKWebView,
+    check: String,
+    matches: (Any?) -> Bool
+  ) async throws -> Any? {
+    let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+    var last: Any?
+    while true {
+      last = try await web.evaluateJavaScript(check)
+      if matches(last) || Date() >= deadline { return last }
+      try await Task.sleep(nanoseconds: intervalMs * 1_000_000)
+    }
+  }
+
+  @MainActor private static func logDiagnostics(
+    _ stage: String,
+    rowSelector: String,
+    fieldSelector: String,
+    navSelector: String?,
+    in web: WKWebView
+  ) async {
+    _ = try? await web.evaluateJavaScript("window.__yeeDiagRaf = 0; requestAnimationFrame(() => { window.__yeeDiagRaf = 1; }); true")
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    let navExpr = navSelector.map { "document.querySelector('\($0)')" } ?? "null"
+    let probe = """
+      (() => {
+        const vv = window.visualViewport;
+        const field = document.querySelector('\(fieldSelector)');
+        const row = document.querySelector('\(rowSelector)');
+        const nav = \(navExpr);
+        const rect = el => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          return { t: Math.round(r.top), b: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height),
+                   pos: st.position, tr: st.translate, vis: st.visibility };
+        };
+        const fr = field ? field.getBoundingClientRect() : null;
+        const hit = fr ? document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2) : null;
+        return JSON.stringify({
+          stage: '\(stage)',
+          rafFired: window.__yeeDiagRaf === 1,
+          win: { iw: innerWidth, ih: innerHeight },
+          vv: vv ? { w: Math.round(vv.width), h: Math.round(vv.height), top: Math.round(vv.offsetTop), scale: vv.scale } : null,
+          active: document.activeElement ? document.activeElement.tagName + (document.activeElement.id ? '#' + document.activeElement.id : '') : null,
+          field: rect(field),
+          row: rect(row),
+          nav: rect(nav),
+          hit: hit ? { tag: hit.tagName, id: hit.id || null, inRow: !!(row && row.contains(hit)) } : null
+        });
+      })()
+    """
+    let summary = (try? await web.evaluateJavaScript(probe) as? String) ?? "unavailable"
+    FileHandle.standardError.write(Data("yee-layout diag [\(stage)]: \(summary)\n".utf8))
+  }
+
   @MainActor static func main() async throws {
     _ = NSApplication.shared
     let frame = NSRect(x: 0, y: 0, width: 430, height: 827)
@@ -57,21 +115,27 @@ struct MuseLayoutTest {
         '<div><svg width="22" height="22"></svg></div>'.repeat(6)+'</div>';
       document.querySelector('input').focus();
       ((location)=>{\(js)})(new URL("https://www.muse.ai/"));
-      window.yeeMuseKeyboard(422);
+      window.yeeMuseKeyboard(422,430);
       true
     """
     _ = try await web.evaluateJavaScript(setup)
-    try await Task.sleep(nanoseconds: 650_000_000)
     let check = """
       [document.activeElement.tagName, Math.round(422-document.getElementById('dock').getBoundingClientRect().bottom),getComputedStyle(document.getElementById('tabs')).visibility].join(':')
     """
-    let result = try await web.evaluateJavaScript(check)
+    let result = try await waitUntil(in: web, check: check) { $0 as? String == "INPUT:7:hidden" }
     print("Muse keyboard fixture", result as Any)
-    guard result as? String == "INPUT:7:hidden" else { fatalError("Incorrect keyboard gap") }
-    _ = try await web.evaluateJavaScript("window.yeeMuseKeyboard(0);true")
-    try await Task.sleep(nanoseconds: 550_000_000)
-    let restored = try await web.evaluateJavaScript("getComputedStyle(document.getElementById('tabs')).visibility")
-    guard restored as? String == "visible" else { fatalError("Tabs not restored") }
+    guard result as? String == "INPUT:7:hidden" else {
+      await logDiagnostics("case1-open", rowSelector: "#dock", fieldSelector: "input", navSelector: "#tabs", in: web)
+      fatalError("Incorrect keyboard gap")
+    }
+    _ = try await web.evaluateJavaScript("window.yeeMuseKeyboard(0,430);true")
+    let restored = try await waitUntil(in: web, check: "getComputedStyle(document.getElementById('tabs')).visibility") {
+      $0 as? String == "visible"
+    }
+    guard restored as? String == "visible" else {
+      await logDiagnostics("case1-restore", rowSelector: "#dock", fieldSelector: "input", navSelector: "#tabs", in: web)
+      fatalError("Tabs not restored")
+    }
     print("PASS WKWebView keyboard gap and restore")
     // Mirror the 430 × 422 visible area and 100-point gap. No button,
     // textarea, nav, SVG or ARIA landmarks on the navigation strip.
@@ -87,7 +151,6 @@ struct MuseLayoutTest {
       true
     """
     _ = try await web.evaluateJavaScript(plain)
-    try await Task.sleep(nanoseconds: 500_000_000)
     let checkPlain = """
       (() => {
         const field=document.querySelector('[contenteditable]');
@@ -97,12 +160,19 @@ struct MuseLayoutTest {
           getComputedStyle(document.getElementById('band')).visibility==="hidden";
       })()
     """
-    let hit = try await web.evaluateJavaScript(checkPlain)
-    guard hit as? Bool == true else { fatalError("Div-only composer not docked or not hittable") }
+    let hit = try await waitUntil(in: web, check: checkPlain) { $0 as? Bool == true }
+    guard hit as? Bool == true else {
+      await logDiagnostics("case2-div-open", rowSelector: "#pill", fieldSelector: "[contenteditable]", navSelector: "#band", in: web)
+      fatalError("Div-only composer not docked or not hittable")
+    }
     _ = try await web.evaluateJavaScript("document.activeElement.blur();window.yeeMuseKeyboard(0,430);true")
-    try await Task.sleep(nanoseconds: 400_000_000)
-    let band = try await web.evaluateJavaScript("getComputedStyle(document.getElementById('band')).visibility")
-    guard band as? String == "visible" else { fatalError("Navigation did not return") }
+    let band = try await waitUntil(in: web, check: "getComputedStyle(document.getElementById('band')).visibility") {
+      $0 as? String == "visible"
+    }
+    guard band as? String == "visible" else {
+      await logDiagnostics("case2-div-restore", rowSelector: "#pill", fieldSelector: "[contenteditable]", navSelector: "#band", in: web)
+      fatalError("Navigation did not return")
+    }
     print("PASS div-only navigation, editable hit target and restoration")
     // Independent grid cells: the buttons align with the last line, not
     // the center of the editor. All three must move by the same distance.
@@ -115,10 +185,21 @@ struct MuseLayoutTest {
       true
     """
     _ = try await web.evaluateJavaScript(multiline)
-    try await Task.sleep(nanoseconds: 500_000_000)
-    let aligned = try await web.evaluateJavaScript("[...document.querySelectorAll('textarea,button')].every(el => Math.abs(el.getBoundingClientRect().bottom-415)<1)")
-    guard aligned as? Bool == true else { fatalError("Multiline editor and side buttons separated") }
+    let aligned = try await waitUntil(in: web, check: "[...document.querySelectorAll('textarea,button')].every(el => Math.abs(el.getBoundingClientRect().bottom-415)<1)") {
+      $0 as? Bool == true
+    }
+    guard aligned as? Bool == true else {
+      await logDiagnostics("case3-multiline-open", rowSelector: "textarea", fieldSelector: "textarea", navSelector: nil, in: web)
+      fatalError("Multiline editor and side buttons separated")
+    }
     _ = try await web.evaluateJavaScript("document.activeElement.blur();window.yeeMuseKeyboard(0,430);true")
+    let multilineRestored = try await waitUntil(in: web, check: "[...document.querySelectorAll('textarea,button')].every(el => Math.abs(el.getBoundingClientRect().bottom-320)<1)") {
+      $0 as? Bool == true
+    }
+    guard multilineRestored as? Bool == true else {
+      await logDiagnostics("case3-multiline-restore", rowSelector: "textarea", fieldSelector: "textarea", navSelector: nil, in: web)
+      fatalError("Multiline editor and side buttons did not restore")
+    }
     host.setContentSize(frame.size)
     let css = try String(contentsOfFile: "src/styles.css", encoding: .utf8)
     let encoded = String(decoding: try JSONEncoder().encode(css), as: UTF8.self)
