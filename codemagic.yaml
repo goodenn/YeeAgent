@@ -46,3 +46,56 @@ workflows:
           bash scripts/build-ios-ipa.sh
     artifacts:
       - src-tauri/target/ios/*.ipa
+
+  webkit-diagnostic:
+    name: N02.2 WebKit crash trace
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    environment:
+      xcode: latest
+    scripts:
+      - name: Trace the existing macOS WebKit fixture
+        script: |
+          set -e
+          mkdir -p trace
+          git rev-parse HEAD | tee trace/commit.txt
+          xcodebuild -version | tee trace/xcode.txt
+          swiftc -version | tee trace/swift.txt
+          ulimit -c 0
+          swiftc -g -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift src-tauri/plugins/account-session/ios/Sources/ProfileCookieStore.swift scripts/profile-test/muse-store.swift scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit
+          set +e
+          /tmp/yee-layout > trace/direct.log 2>&1
+          rc=$?
+          echo "Direct test exit $rc" | tee trace/status.txt
+          cat trace/direct.log
+          if [ "$rc" != 0 ]; then
+            xcrun lldb --batch -o 'run' -k 'thread backtrace all' -k 'image list -o -f yee-layout' /tmp/yee-layout > trace/lldb.log 2>&1
+            cat trace/lldb.log
+            python3 - <<'PYTRACE'
+          from pathlib import Path
+          import json,subprocess,time
+          paths=[Path.home()/'Library/Logs/DiagnosticReports',Path('/Library/Logs/DiagnosticReports')]
+          for i in range(10):
+              reports=[f for d in paths for f in d.glob('yee-layout*.ips')]
+              if reports: break
+              time.sleep(1)
+          for i,f in enumerate(reports):
+              try:
+                  report=json.loads(f.read_text().split('\n',1)[1])
+                  out=Path('trace',f'crash-{i}.txt')
+                  with out.open('w') as stream:
+                      for k in ['procName','exception','termination','faultingThread']:
+                          print(k,report.get(k),file=stream)
+                      for frame in report['threads'][report['faultingThread']]['frames']:
+                          img=report['usedImages'][frame['imageIndex']]
+                          print(img.get('name'),frame,file=stream)
+                          if img.get('name')=='yee-layout':
+                              subprocess.run(['xcrun','atos','-arch','arm64','-o','/tmp/yee-layout','-l',hex(img['base']),hex(img['base']+frame['imageOffset'])],stdout=stream,stderr=stream)
+                  print(out.read_text())
+              except Exception as e: print(str(e))
+          PYTRACE
+          fi
+          zip -qr N022-WebKit-trace.zip trace
+          exit "$rc"
+    artifacts:
+      - N022-WebKit-trace.zip
