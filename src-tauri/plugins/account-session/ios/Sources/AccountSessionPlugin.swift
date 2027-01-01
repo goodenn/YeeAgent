@@ -338,7 +338,17 @@ public class AccountSessionPlugin: Plugin {
     let frame: NativeAccountBridge.Frame
   }
 
-  let nativeAccounts = NativeAccountBridge()
+  private let nativeAccounts = NativeAccountBridge()
+  private var nativeHost: NativeAccountHost?
+  private var backgroundObserver: NSObjectProtocol?
+
+  @MainActor private func accountHost() -> NativeAccountHost {
+    if let nativeHost { return nativeHost }
+    let host = NativeAccountHost(bridge: nativeAccounts)
+    nativeHost = host
+    return host
+  }
+
   private weak var hostWebView: WKWebView?
   private weak var hostWebViewSuperview: UIView?
   private var hostWebViewConstraints: [NSLayoutConstraint] = []
@@ -418,7 +428,12 @@ public class AccountSessionPlugin: Plugin {
 
   deinit {
     let accounts = nativeAccounts
-    Task { @MainActor in accounts.close() }
+    let host = nativeHost
+    Task { @MainActor in
+      host?.useManager()
+      accounts.close()
+    }
+    if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
     for observer in keyboardObservers { NotificationCenter.default.removeObserver(observer) }
     if let observer = orientationObserver {
       NotificationCenter.default.removeObserver(observer)
@@ -492,15 +507,15 @@ public class AccountSessionPlugin: Plugin {
       if wv.scrollView.contentOffset != .zero {
         wv.scrollView.setContentOffset(.zero, animated: false)
       }
-      if notifyResize {
+      if notifyResize && !wv.isHidden {
         wv.evaluateJavaScript("window.dispatchEvent(new Event('resize')); (document.body && document.body.children.length > 0) ? (document.documentElement.dataset.theme || 'ok') : '__EMPTY__'") { [weak self, weak wv] result, error in
-          guard let self = self, let wv = wv else { return }
+          guard let self = self, let wv = wv, !wv.isHidden else { return }
           if error != nil || (result as? String) == "__EMPTY__" {
             let now = Date().timeIntervalSince1970
             if now - self.lastHostReloadAt >= 4.0, wv.url != nil, !wv.isLoading {
               self.lastHostReloadAt = now
               DispatchQueue.main.async {
-                wv.reload()
+                if !wv.isHidden { wv.reload() }
               }
             }
             return
@@ -535,6 +550,17 @@ public class AccountSessionPlugin: Plugin {
     let setup = { [weak self, weak webview] in
       guard let self = self, let webview = webview else { return }
       self.hostWebView = webview
+      Task { @MainActor [weak self, weak webview] in
+        guard let self, let webview, self.hostWebView === webview else { return }
+        self.accountHost().attach(webview)
+      }
+      if self.backgroundObserver == nil {
+        self.backgroundObserver = NotificationCenter.default.addObserver(
+          forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+          Task { @MainActor [weak self] in self?.nativeHost?.suspend() }
+        }
+      }
       if self.keyboardObservers.isEmpty {
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
           let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -581,6 +607,7 @@ public class AccountSessionPlugin: Plugin {
           queue: .main
         ) { [weak self] _ in
           self?.relayoutHostWebView(notifyResize: true)
+          Task { @MainActor [weak self] in self?.nativeHost?.resume() }
           AccountSessionCoordinator.shared.emitAppForegrounded()
         }
       }
@@ -655,13 +682,15 @@ public class AccountSessionPlugin: Plugin {
     guard let args = try? invoke.parseArgs(NativeInstall.self), args.version == 1,
           UUID(uuidString: args.capability) != nil else { invoke.reject("unauthorized"); return }
     Task { @MainActor in
-      let accepted = self.nativeAccounts.install(capability: args.capability) { kind, id, generation in
+      let accepted = self.nativeAccounts.install(capability: args.capability, prewarm: false) { kind, id, generation in
         args.channel.send(.dictionary([
           "version": 1, "capability": args.capability, "kind": kind.rawValue,
           "requestId": id, "generation": generation,
         ]))
       }
-      if accepted { invoke.resolve() } else { invoke.reject("unauthorized") }
+      guard accepted else { invoke.reject("unauthorized"); return }
+      invoke.resolve()
+      self.nativeHost?.connected()
     }
   }
 
@@ -675,6 +704,14 @@ public class AccountSessionPlugin: Plugin {
         invoke.reject("unauthorized")
         return
       }
+      invoke.resolve()
+    }
+  }
+
+  // The target stays on the original Rust → manager notification path.
+  @objc public func revealManagerForNotification(_ invoke: Invoke) {
+    Task { @MainActor in
+      self.accountHost().useManager()
       invoke.resolve()
     }
   }

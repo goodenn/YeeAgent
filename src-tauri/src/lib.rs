@@ -74,10 +74,41 @@ async fn get_manager_state(mgr: State<'_, Arc<SessionManager>>) -> Result<Manage
   Ok(mgr.get_snapshot().await)
 }
 
+// The iOS notification plugin can report a tap before the manager listener
+// exists. Keep the route in Rust until the original UI is visible and ready.
+#[cfg(target_os = "ios")]
+struct ManagerReady(tokio::sync::watch::Sender<bool>);
+
+#[cfg(target_os = "ios")]
+async fn deliver_manager_notifications(
+  app: AppHandle,
+  mut pending: tokio::sync::mpsc::UnboundedReceiver<Option<session_manager::NotificationClickTarget>>,
+  mut ready: tokio::sync::watch::Receiver<bool>,
+) {
+  use tauri::Emitter;
+  while let Some(target) = pending.recv().await {
+    // Revealing the manager also cancels any pending preview mount.
+    for attempt in 1..=2 {
+      let reveal = platform::mobile::native_accounts::reveal_manager_for_notification(&app);
+      if matches!(tokio::time::timeout(std::time::Duration::from_secs(5), reveal).await, Ok(Ok(()))) {
+        break;
+      }
+      if attempt == 2 { eprintln!("notification: manager reveal not confirmed"); }
+    }
+    let Some(target) = target else { continue };
+    if ready.wait_for(|visible| *visible).await.is_err() { break; }
+    if app.emit_to("manager", "notification-open-target", &target).is_err() {
+      eprintln!("notification: manager delivery failed");
+    }
+  }
+}
+
 #[tauri::command]
 fn mark_manager_ui_painted(app: AppHandle) {
   #[cfg(desktop)]
   MANAGER_UI_MOUNTED.store(true, Ordering::SeqCst);
+  #[cfg(target_os = "ios")]
+  app.state::<ManagerReady>().0.send_replace(true);
   if let Ok(dir) = app.path().app_data_dir() {
     hot_update::mark_hot_bundle_boot_ok(&dir);
   }
@@ -4220,6 +4251,11 @@ pub fn run() {
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
+      #[cfg(target_os = "ios")]
+      {
+        session_mgr.restore_notification_routes(app.handle());
+        app.manage(ManagerReady(tokio::sync::watch::channel(false).0));
+      }
 
       #[cfg(desktop)]
       {
@@ -4615,12 +4651,18 @@ pub fn run() {
       #[cfg(mobile)]
       {
         let _ = APP_TITLE;
-        let mobile_wv = tauri::WebviewWindowBuilder::new(
+        let mobile_builder = tauri::WebviewWindowBuilder::new(
           app,
           "manager",
           tauri::WebviewUrl::App("index.html".into()),
-        )
-        .build()?;
+        );
+        #[cfg(target_os = "ios")]
+        let mobile_builder = mobile_builder.on_page_load(|window, payload| {
+          if let tauri::webview::PageLoadEvent::Started = payload.event() {
+            window.state::<ManagerReady>().0.send_replace(false);
+          }
+        });
+        let mobile_wv = mobile_builder.build()?;
         #[cfg(target_os = "ios")]
         let _ = mobile_wv.set_zoom(session_mgr.ui_zoom_factor());
         let app_for_mobile = app.handle().clone();
@@ -4633,10 +4675,19 @@ pub fn run() {
       }
 
       {
+        #[cfg(not(target_os = "ios"))]
         use tauri::Emitter;
         use tauri_plugin_notification::NotificationExt;
         let app_notif = app.handle().clone();
         let mgr_notif = Arc::clone(&session_mgr);
+        #[cfg(target_os = "ios")]
+        let (clicks, pending) = tokio::sync::mpsc::unbounded_channel();
+        #[cfg(target_os = "ios")]
+        {
+          let app = app_notif.clone();
+          let ready = app.state::<ManagerReady>().0.subscribe();
+          tauri::async_runtime::spawn(deliver_manager_notifications(app, pending, ready));
+        }
         let _ = app.notification().on_action(move |performed| {
           if performed.action_id() == "dismiss" {
             return;
@@ -4647,6 +4698,12 @@ pub fn run() {
             let _ = win.show();
             let _ = win.set_focus();
           }
+          #[cfg(target_os = "ios")]
+          {
+            let target = performed.notification().and_then(|n| mgr_notif.take_notification_target(n.id()));
+            if clicks.send(target).is_err() { eprintln!("notification: manager queue closed"); }
+          }
+          #[cfg(not(target_os = "ios"))]
           if let Some(notif_id) = performed.notification().map(|n| n.id()) {
             if let Some(target) = mgr_notif.take_notification_target(notif_id) {
               let _ = app_notif.emit("notification-open-target", &target);

@@ -1,4 +1,4 @@
-//! Rust-originated iOS calls only. Neither selector is a Tauri command.
+//! Rust-originated iOS calls only. No WebView commands.
 use super::MobileSessionBridge;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -18,4 +18,11 @@ pub async fn deliver(app: &AppHandle, capability: &str, frame: impl Serialize) -
     "deliverNativeAccounts",
     json!({ "capability": capability, "frame": frame }),
   ).await.map(|_| ()).map_err(|_| ())
+}
+
+// Do not send account identifiers, conversation IDs or message bodies to the host.
+pub async fn reveal_manager_for_notification(app: &AppHandle) -> Result<(), ()> {
+  let bridge = app.state::<MobileSessionBridge<tauri::Wry>>();
+  bridge.0.run_mobile_plugin_async::<Value>("revealManagerForNotification", json!({}))
+    .await.map(|_| ()).map_err(|_| ())
 }

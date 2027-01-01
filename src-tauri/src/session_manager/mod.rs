@@ -1145,6 +1145,16 @@ pub struct NotificationClickTarget {
   pub group_id: Option<String>,
 }
 
+#[cfg(target_os = "ios")]
+impl NotificationClickTarget {
+  // Cold-start lookup stores only a digest of a route, never a notification
+  // body, account UUID or group ID. Only locally existing targets can match.
+  fn route_digest(&self) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(serde_json::to_vec(self).expect("notification route is serializable")).into()
+  }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiReplyNotificationPayload {
@@ -2444,6 +2454,61 @@ impl SessionManager {
     }
   }
 
+  #[cfg(target_os = "ios")]
+  pub(crate) fn restore_notification_routes(&self, app: &AppHandle) {
+    // Never restart at 100 and accidentally reuse a previous launch's tap ID
+    // when the OS has purged the cache or the app has just been upgraded.
+    self.notification_seq.store(10_000 + (Uuid::new_v4().as_u128() % 1_000_000_000) as i32, Ordering::SeqCst);
+    let Ok(dir) = app.path().app_cache_dir() else { return };
+    let Ok(bytes) = std::fs::read(dir.join("notification-routes.json")) else { return };
+    let Ok(saved) = serde_json::from_slice::<HashMap<i32, [u8; 32]>>(&bytes) else { return };
+    // Called once during setup, before any startup workers run.
+    let Ok(state) = self.inner.try_lock() else { return };
+    let store = &state.store;
+    let mut routes = HashMap::new();
+    for group in &store.group_chats {
+      let target = NotificationClickTarget {
+        kind: "group".into(), group_id: Some(group.id.clone()), provider_id: None, account_uuid: None,
+      };
+      routes.insert(target.route_digest(), target);
+    }
+    let keys = store.accounts.iter().map(|a| AccountKey { provider_id: a.provider_id.clone(), uuid: a.uuid.clone() })
+      .chain(store.external_agents.iter().map(|a| a.account_key()))
+      .chain(store.cue_direct_chats.iter().map(|chat| AccountKey {
+        provider_id: chat.provider_id.clone().unwrap_or_else(ProviderId::cue), uuid: chat.account_uuid.clone(),
+      }).filter(|key| {
+        let base = base_account_key(key);
+        store.accounts.iter().any(|a| a.provider_id == base.provider_id && a.uuid == base.uuid)
+      }));
+    for key in keys {
+      for kind in ["direct", "alert"] {
+        let target = NotificationClickTarget {
+          kind: kind.into(), group_id: None, provider_id: Some(key.provider_id.as_str().into()),
+          account_uuid: Some(key.uuid.clone()),
+        };
+        routes.insert(target.route_digest(), target);
+      }
+    }
+    if let Ok(mut map) = self.notification_targets.lock() {
+      if let Some(next) = saved.keys().max().and_then(|id| id.checked_add(1)) {
+        self.notification_seq.fetch_max(next, Ordering::SeqCst);
+      }
+      for (id, digest) in saved {
+        if let Some(target) = routes.get(&digest) { map.insert(id, target.clone()); }
+      }
+    }
+  }
+
+  #[cfg(target_os = "ios")]
+  fn save_notification_routes(app: &AppHandle, map: &HashMap<i32, NotificationClickTarget>) -> std::io::Result<()> {
+    let dir = app.path().app_cache_dir().map_err(|_| std::io::Error::other("cache unavailable"))?;
+    std::fs::create_dir_all(&dir)?;
+    let saved: HashMap<_, _> = map.iter().map(|(&id, target)| (id, target.route_digest())).collect();
+    let temp = dir.join("notification-routes.tmp");
+    std::fs::write(&temp, serde_json::to_vec(&saved)?)?;
+    std::fs::rename(temp, dir.join("notification-routes.json"))
+  }
+
   pub fn take_notification_target(&self, id: i32) -> Option<NotificationClickTarget> {
     self
       .notification_targets
@@ -2602,6 +2667,11 @@ impl SessionManager {
             group_id,
           },
         );
+
+        #[cfg(target_os = "ios")]
+        if Self::save_notification_routes(app, &map).is_err() {
+          eprintln!("notification: cold-start route cache unavailable");
+        }
       }
       let app_h = app.clone();
       let title_owned = title;

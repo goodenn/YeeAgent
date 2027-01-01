@@ -110,6 +110,48 @@ struct NativeAccountsTests {
     precondition(requests.last?.0 == .subscribe && !warm.receive(retry, capability: capability))
     warm.close()
     precondition(errors.last == .cancelled && requests.last?.0 == .close)
+    // Production host: no background prewarm, install can race the first mount.
+    let live = Bridge()
+    let list = NativeAccountListModel(live)
+    let start = requests.count
+    list.start()
+    precondition(live.install(capability: capability, prewarm: false, send: sender))
+    precondition(requests.count == start)
+    list.start()
+    list.start()
+    precondition(requests.count == start + 1)
+    let loaded = try frame(start, "initial", 20)
+    let idle = try frame(start, "heartbeat", 21)
+    let unchanged = Bridge.Frame(version: 1, requestId: loaded.requestId, generation: loaded.generation,
+                                 stateVersion: 22, kind: .changed, accounts: loaded.accounts, error: nil)
+    precondition(live.receive(loaded, capability: capability))
+    precondition(live.receive(idle, capability: capability))
+    precondition(live.receive(unchanged, capability: capability))
+    guard case .loaded(let accounts, 20, nil) = list.state else { preconditionFailure() }
+    precondition(accounts.count == 1)
+    let actual = try frame(start, "changed", 23)
+    precondition(live.receive(actual, capability: capability))
+    guard case .loaded(let updated, 20, .some(23)) = list.state else { preconditionFailure() }
+    precondition(updated.first?.paused == true)
+    list.stop()
+    list.stop()
+    precondition(requests.count == start + 2 && requests.last?.0 == .cancel)
+    list.start()
+    precondition(!live.receive(actual, capability: capability))
+    let resumed = try frame(start + 2, "initial", 26)
+    precondition(live.receive(resumed, capability: capability))
+    guard case .loaded(_, 26, nil) = list.state else { preconditionFailure() }
+    let issue = try frame(start + 2, "failed", 27)
+    precondition(live.receive(issue, capability: capability))
+    guard case .failed(.storage) = list.state else { preconditionFailure() }
+    list.start()
+    let empty = Bridge.Frame(version: 1, requestId: requests.last!.1, generation: requests.last!.2,
+                             stateVersion: 28, kind: .initial, accounts: [], error: nil)
+    precondition(live.receive(empty, capability: capability))
+    guard case .loaded(let rows, 28, nil) = list.state, rows.isEmpty else { preconditionFailure() }
+    list.stop()
+    live.close()
+    print("Native account list: initial, actual changes, reconnect, failure and empty passed")
     print("Native account lifecycle passed")
   }
 }

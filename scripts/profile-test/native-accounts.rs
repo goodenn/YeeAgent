@@ -1,4 +1,4 @@
-//! Test harness for native-accounts.py. No WebView, network, disk store or real account.
+//! Test harness for native-accounts.py. No WebView, network, real store or account.
 extern crate self as tauri;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::{Arc, OnceLock}, time::Duration};
@@ -9,6 +9,94 @@ type QuotaDetail = Value;
 type CueAgentProfile = Value;
 include!("model.rs");
 mod native_accounts;
+
+trait Emitter {
+  fn emit_to(&self, window: &str, event: &str, target: &notifications::NotificationClickTarget) -> Result<(), ()>;
+}
+mod notifications {
+  use super::*;
+  use std::{collections::HashMap, sync::atomic::{AtomicI32, Ordering}};
+  include!("routes.rs");
+
+  mod session_manager { pub use super::NotificationClickTarget; }
+  mod platform { pub mod mobile { pub mod native_accounts {
+    use super::super::super::AppHandle;
+    pub async fn reveal_manager_for_notification(app: &AppHandle) -> Result<(), ()> {
+      app.0.send("reveal".into()).unwrap();
+      Ok(())
+    }
+  }}}
+  struct AppHandle(mpsc::UnboundedSender<String>);
+  impl crate::Emitter for AppHandle {
+    fn emit_to(&self, window: &str, event: &str, target: &NotificationClickTarget) -> Result<(), ()> {
+      assert_eq!((window, event), ("manager", "notification-open-target"));
+      self.0.send(target.kind.clone()).unwrap();
+      Ok(())
+    }
+  }
+  impl AppHandle {
+    fn path(&self) -> &Self { self }
+    fn app_cache_dir(&self) -> Result<std::path::PathBuf, ()> { Ok("fixture-cache".into()) }
+  }
+  struct SessionManager {
+    inner: Mutex<State>, notification_seq: AtomicI32,
+    notification_targets: std::sync::Mutex<HashMap<i32, NotificationClickTarget>>,
+  }
+  struct State { store: Routes }
+  struct Group { id: String }
+  struct Agent(AccountKey);
+  impl Agent { fn account_key(&self) -> AccountKey { self.0.clone() } }
+  struct Chat { provider_id: Option<ProviderId>, account_uuid: String }
+  struct Routes { accounts: Vec<AccountKey>, group_chats: Vec<Group>, external_agents: Vec<Agent>, cue_direct_chats: Vec<Chat> }
+  fn base_account_key(key: &AccountKey) -> AccountKey { key.clone() }
+
+  #[test]
+  fn cold_routes_only_restore_existing_targets_once() {
+    let account = AccountKey { provider_id: ProviderId::dot(), uuid: KEY.into() };
+    let manager = SessionManager {
+      inner: Mutex::new(State { store: Routes { accounts: vec![account],
+        group_chats: vec![Group { id: ID.into() }], external_agents: vec![], cue_direct_chats: vec![] } }),
+      notification_seq: AtomicI32::new(100), notification_targets: Default::default(),
+    };
+    let direct = |id: &str| NotificationClickTarget { kind: "direct".into(), provider_id: Some("dot".into()),
+      account_uuid: Some(id.into()), group_id: None };
+    let group = NotificationClickTarget { kind: "group".into(), group_id: Some(ID.into()),
+      provider_id: None, account_uuid: None };
+    let routes = HashMap::from([(101, direct(KEY)), (102, group), (103, direct("removed"))]);
+    let app = AppHandle(mpsc::unbounded_channel().0);
+    SessionManager::save_notification_routes(&app, &routes).unwrap();
+    let saved = std::fs::read_to_string("fixture-cache/notification-routes.json").unwrap();
+    assert!(!saved.contains(KEY) && !saved.contains(ID) && !saved.contains("removed"));
+    manager.restore_notification_routes(&app);
+    assert!(manager.notification_seq.load(SeqCst) > 103);
+    assert_eq!(manager.take_notification_target(101).unwrap().account_uuid.as_deref(), Some(KEY));
+    assert_eq!(manager.take_notification_target(102).unwrap().group_id.as_deref(), Some(ID));
+    assert!(manager.take_notification_target(101).is_none());
+    assert!(manager.take_notification_target(103).is_none());
+  }
+
+  #[test]
+  fn notification_reveals_first_then_waits_for_manager() {
+    tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+      let (send, pending) = mpsc::unbounded_channel();
+      let (painted, ready) = watch::channel(false);
+      let (out, mut log) = mpsc::unbounded_channel();
+      let task = tokio::spawn(deliver_manager_notifications(AppHandle(out), pending, ready));
+      for kind in ["direct", "group"] {
+        send.send(Some(NotificationClickTarget { kind: kind.into(), provider_id: None,
+          account_uuid: None, group_id: None })).unwrap();
+      }
+      drop(send);
+      assert_eq!(log.recv().await.as_deref(), Some("reveal"));
+      assert!(log.try_recv().is_err());
+      painted.send_replace(true);
+      task.await.unwrap();
+      for expected in ["direct", "reveal", "group"] {
+        assert_eq!(log.try_recv().unwrap(), expected);
+      }
+    });
+  }
+}
 
 struct SessionManager { inner: Mutex<InnerState>, native_install_retry: tokio::sync::Notify }
 struct InnerState {

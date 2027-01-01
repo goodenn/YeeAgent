@@ -37809,14 +37809,14 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  let notificationNavigation = Promise.resolve();
+  const notificationListener = listen<NotificationClickTarget>("notification-open-target", (event) => {
+    notificationNavigation = notificationNavigation
+      .then(() => navigateNotificationTarget(event.payload))
+      .catch(() => { console.warn("Notification navigation failed"); });
+  });
   await Promise.allSettled([
-    withBootTimeout(
-      listen<NotificationClickTarget>("notification-open-target", (event) => {
-    void navigateNotificationTarget(event.payload);
-      }),
-      3000,
-      "listen:notification-open-target"
-    ),
+    withBootTimeout(notificationListener, 3000, "listen:notification-open-target"),
     withBootTimeout(
       listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
@@ -38684,7 +38684,13 @@ async function bootstrap(): Promise<void> {
         document.getElementById("app");
       const rect = shell?.getBoundingClientRect();
       if (rect && rect.width > 100 && rect.height > 100) {
-        void invoke<void>("mark_manager_ui_painted").catch(() => {});
+        const markPainted = () => invoke<void>("mark_manager_ui_painted");
+        if (snapshot?.platform === "ios") {
+          // A cold notification may already be queued in Rust.
+          void notificationListener.then(markPainted).catch(() => console.warn("Manager notification listener unavailable"));
+        } else {
+          void markPainted().catch(() => {});
+        }
       }
     });
   });

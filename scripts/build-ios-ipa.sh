@@ -207,6 +207,25 @@ if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
   exit 1
 fi
 
+# A system-level escape hatch works even if the native preview cannot launch.
+mkdir -p "$APP_PATH/Settings.bundle"
+cat > "$APP_PATH/Settings.bundle/Root.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>PreferenceSpecifiers</key><array>
+    <dict><key>Type</key><string>PSGroupSpecifier</string>
+      <key>FooterText</key><string>重启后生效。关闭可恢复原管理页。 Restart to apply. Turn off to restore the original manager.</string>
+    </dict>
+    <dict><key>Type</key><string>PSToggleSwitchSpecifier</string>
+      <key>Title</key><string>原生账号预览 / Native accounts</string>
+      <key>Key</key><string>native_ui_enabled</string>
+      <key>DefaultValue</key><false/>
+    </dict>
+  </array>
+</dict></plist>
+PLIST
+plutil -lint "$APP_PATH/Settings.bundle/Root.plist"
+
 ICON_SRC_DIR="$ROOT_DIR/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset"
 cp -f "$ICON_SRC_DIR/AppIcon-60x60@2x.png" "$APP_PATH/AppIcon60x60@2x.png"
 cp -f "$ICON_SRC_DIR/AppIcon-60x60@3x.png" "$APP_PATH/AppIcon60x60@3x.png"

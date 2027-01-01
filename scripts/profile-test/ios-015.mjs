@@ -39,3 +39,22 @@ for (const language of ["zh-CN", "en"]) {
   assert.match(tBackend("暂无额度记录"), language === "en" ? /No quota record/ : /暂无额度记录/);
 }
 console.log("PASS Muse quota hints: scoped, timestamp localized, unknown and empty distinct");
+
+// A second tap must not race the first asynchronous manager navigation.
+const queue = source.slice(source.indexOf("  let notificationNavigation ="),
+  source.indexOf("  await Promise.allSettled([", source.indexOf("  let notificationNavigation =")));
+let tap;
+const steps = [];
+const drained = vm.runInNewContext(strip(queue + "\n() => notificationNavigation"), {
+  listen: async (name, callback) => { assert.equal(name, "notification-open-target"); tap = callback; },
+  navigateNotificationTarget: async target => {
+    steps.push("start:" + target);
+    await Promise.resolve();
+    steps.push("finish:" + target);
+  },
+});
+tap({ payload: "direct" });
+tap({ payload: "group" });
+await drained();
+assert.deepEqual(steps, ["start:direct", "finish:direct", "start:group", "finish:group"]);
+console.log("PASS ordered manager notification navigation");
