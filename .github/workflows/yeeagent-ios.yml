@@ -2,7 +2,7 @@ name: YeeAgent iOS (Community)
 on:
   workflow_dispatch:
   push:
-    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113', 'yeeagent-ios-0115']
+    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113', 'yeeagent-ios-0115', 'yeeagent-ios-0116']
     paths-ignore: ['**.md']
 permissions:
   contents: read
@@ -104,7 +104,7 @@ jobs:
           shasum -a 256 YeeAgent-ios-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: YeeAgent-0.10.15-ios-unsigned
+          name: YeeAgent-0.10.16-ios-unsigned
           path: |
             src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
             src-tauri/target/ios/SHA256SUMS.txt
