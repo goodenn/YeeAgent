@@ -961,6 +961,55 @@ impl SessionManager {
     }
   }
 
+  // Quota errors are not login errors. Only a parsed result may replace the
+  // stored quota; the transient hint is also visible on silent refreshes.
+  pub(super) fn apply_muse_quota_locked(
+    locked: &mut InnerState,
+    key: &AccountKey,
+    status: crate::protocol_muse::MuseAccountStatus,
+    emit_notice: bool,
+  ) -> (bool, bool) {
+    let Some(account) = locked.store.accounts.iter_mut().find(|a| {
+      a.provider_id.is_muse() && a.provider_id == key.provider_id && a.uuid == key.uuid
+        && a.auth_state == AuthState::Authenticated
+    }) else { return (false, false) };
+    let history = locked.muse_quota_history.entry(key.uuid.clone()).or_default();
+    let previous = history.hint.take();
+    let changed = history.apply(account, status, now_ms());
+    let hint_changed = history.hint != previous;
+    if emit_notice {
+      locked.notice = Some(history.notice());
+    } else if hint_changed && locked.notice.as_deref().is_some_and(|n| {
+      n == "已同步 Muse 轻量协议状态与额度" || n.starts_with("Muse 状态已同步，")
+    }) {
+      locked.notice = None;
+    }
+    (changed, hint_changed)
+  }
+
+  async fn report_muse_quota_timeout(&self, app: &AppHandle, key: &AccountKey) {
+    use crate::protocol_muse::{quota::Failure, MuseAccountStatus};
+    let mut locked = self.inner.lock().await;
+    let (_, changed) = Self::apply_muse_quota_locked(
+      &mut locked, key, MuseAccountStatus::Failed(Failure::Timeout), false,
+    );
+    if changed {
+      let snap = Self::snapshot_from_locked(&locked);
+      drop(locked);
+      self.emit_snapshot(app, &snap);
+    }
+  }
+
+  pub(super) async fn refresh_lightweight_bounded(self: &Arc<Self>, app: &AppHandle, key: AccountKey) {
+    let result = tokio::time::timeout(
+      std::time::Duration::from_secs(15),
+      self.refresh_lightweight_account_status(app, key.clone(), false),
+    ).await;
+    if result.is_err() && key.provider_id.is_muse() {
+      self.report_muse_quota_timeout(app, &key).await;
+    }
+  }
+
   fn apply_quota_only_locked(
     locked: &mut InnerState,
     key: &AccountKey,
@@ -1072,14 +1121,21 @@ impl SessionManager {
       return false;
     }
 
-    let (qt, qp, qd) = if key.provider_id.is_muse() {
-      match crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await {
-        crate::protocol_client::ProtocolOutcome::Ok(st) => {
-          (st.quota_text, st.quota_percent, st.quota_detail)
-        }
-        _ => return false,
+    if key.provider_id.is_muse() {
+      let crate::protocol_client::ProtocolOutcome::Ok(status) =
+        crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
+      else { return false };
+      let mut locked = self.inner.lock().await;
+      let (changed, hint_changed) = Self::apply_muse_quota_locked(&mut locked, &key, status, false);
+      if changed && persist_and_emit { locked.persist_or_notify(MessageWrites::Unchanged); }
+      if (persist_and_emit && changed) || (!changed && hint_changed) {
+        let snap = Self::snapshot_from_locked(&locked);
+        drop(locked);
+        self.emit_snapshot(app, &snap);
       }
-    } else if key.provider_id.is_hark() {
+      return changed;
+    }
+    let (qt, qp, qd) = if key.provider_id.is_hark() {
       match crate::protocol_hark::fetch_account_status(proxy_url.as_ref(), &cookie_header).await {
         crate::protocol_client::ProtocolOutcome::Ok(st) => {
           (st.quota_text, st.quota_percent, st.quota_detail)
@@ -1168,13 +1224,13 @@ impl SessionManager {
       if idx > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(180)).await;
       }
-      if let Ok(true) = tokio::time::timeout(
+      match tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        self.refresh_account_quota_only_inner(app, key, allow_cold_spawn, false),
-      )
-      .await
-      {
-        any_changed = true;
+        self.refresh_account_quota_only_inner(app, key.clone(), allow_cold_spawn, false),
+      ).await {
+        Ok(changed) => any_changed |= changed,
+        Err(_) if key.provider_id.is_muse() => self.report_muse_quota_timeout(app, &key).await,
+        Err(_) => (),
       }
     }
     if any_changed {
@@ -1405,26 +1461,13 @@ impl SessionManager {
       if !self.ios_auth_check_current(&key, auth_updated_at_ms).await? { return Ok(self.get_snapshot().await); }
       match outcome {
         crate::protocol_client::ProtocolOutcome::Ok(st) => {
-          let _ = self
-            .apply_detected_metadata(
-              app,
-              key.clone(),
-              0,
-              None,
-              None,
-              None,
-              st.quota_text,
-              st.quota_percent,
-              st.quota_detail,
-            )
-            .await;
+          self.apply_detected_metadata(app, key.clone(), 0, None, None, None, None, None, None).await;
           #[cfg(target_os = "macos")]
           self.refresh_account_cookie_expiry(app, key.clone(), emit_notice).await;
           let mut locked = self.inner.lock().await;
           locked.account_page_errors.remove(&key);
-          if emit_notice {
-            locked.notice = Some("已同步 Muse 轻量协议状态与额度".to_string());
-          }
+          let (changed, _) = Self::apply_muse_quota_locked(&mut locked, &key, st, emit_notice);
+          if changed { locked.persist_or_notify(MessageWrites::Unchanged); }
           let snap = Self::snapshot_from_locked(&locked);
           drop(locked);
           self.emit_snapshot(app, &snap);

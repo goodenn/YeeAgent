@@ -2132,11 +2132,7 @@ impl SessionManager {
               || key.provider_id.is_muse()
               || crate::agent_backend::is_plugin_protocol_capable(&key.provider_id)
             {
-              let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                mgr_item.refresh_lightweight_account_status(&app_item, key.clone(), false),
-              )
-              .await;
+              mgr_item.refresh_lightweight_bounded(&app_item, key.clone()).await;
             }
             #[cfg(desktop)]
             {

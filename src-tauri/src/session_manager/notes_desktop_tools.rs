@@ -3219,8 +3219,8 @@ impl SessionManager {
     let probe = async {
       if key.provider_id.is_muse() {
         matches!(
-          crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await,
-          crate::protocol_client::ProtocolOutcome::Ok(_)
+          crate::protocol_muse::auth_check(proxy_url.as_ref(), &cookie_header).await,
+          crate::protocol_client::ProtocolOutcome::Ok(true)
         )
       } else if key.provider_id.is_hark() {
         matches!(
@@ -3363,6 +3363,7 @@ impl SessionManager {
       };
       locked.store.accounts[idx].auth_updated_at_ms = now_ms();
       locked.store.accounts[idx].account_email = None;
+      if key.provider_id.is_muse() { locked.muse_quota_history.remove(&key.uuid); }
       locked.store.accounts[idx].quota_detail = None;
       locked.store.accounts[idx].quota_text = None;
       locked.store.accounts[idx].quota_percent = None;

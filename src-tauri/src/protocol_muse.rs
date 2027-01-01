@@ -8,7 +8,7 @@ use crate::protocol_client::{
   ProtocolReply, SubmissionCheckpoint,
 };
 use crate::storage::{
-  DirectApprovalOption, DirectApprovalRequest, GroupMediaAttachment, QuotaDetail,
+  DirectApprovalOption, DirectApprovalRequest, GroupMediaAttachment,
 };
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -203,12 +203,8 @@ async fn ensure_side_chat_session(
   Ok(sid)
 }
 
-#[derive(Debug, Clone)]
-pub struct MuseAccountStatus {
-  pub quota_text: Option<String>,
-  pub quota_percent: Option<u8>,
-  pub quota_detail: Option<QuotaDetail>,
-}
+pub(crate) mod quota;
+pub use quota::MuseAccountStatus;
 
 #[derive(Debug, Clone)]
 pub struct MuseGatewayCreds {
@@ -361,284 +357,56 @@ pub async fn auth_check(
   }
 }
 
-fn format_muse_reset_epoch(raw_ts: f64) -> Option<String> {
-  if raw_ts <= 1_000_000_000.0 {
-    return None;
+// The iOS Muse client already disables redirects. Keep the same boundary on
+// other platforms: neither the root request nor a bundle may follow a 30x.
+#[cfg(target_os = "ios")]
+use crate::protocol_client::muse_http_client as build_quota_client;
+
+#[cfg(not(target_os = "ios"))]
+fn build_quota_client(proxy_url: Option<&url::Url>, timeout_secs: u64) -> Result<reqwest::Client, String> {
+  let mut builder = crate::platform::new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .user_agent(crate::protocol_client::CHROME_UA)
+    .timeout(Duration::from_secs(timeout_secs))
+    .redirect(reqwest::redirect::Policy::none());
+  if let Some(upstream) = proxy_url {
+    let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
+    let proxy = reqwest::Proxy::all(effective.as_str()).map_err(|_| "Muse 代理配置无效")?;
+    builder = builder.no_proxy().proxy(proxy);
   }
-  let secs = if raw_ts > 100_000_000_000.0 {
-    (raw_ts / 1000.0).round() as i64
-  } else {
-    raw_ts.round() as i64
-  };
-  let now_secs = SystemTime::now()
-    .duration_since(UNIX_EPOCH)
-    .map(|d| d.as_secs() as i64)
-    .unwrap_or(0);
-  let diff = secs - now_secs;
-  if diff <= 60 {
-    return Some("即将重置".to_string());
-  }
-  let mins = (diff + 59) / 60;
-  if mins < 60 {
-    return Some(format!("约 {mins} 分钟后重置"));
-  }
-  let hours = mins / 60;
-  if hours < 24 {
-    return Some(format!("约 {hours} 小时后重置"));
-  }
-  let days = (hours + 11) / 24;
-  Some(format!("约 {days} 天后重置"))
+  builder.build().map_err(|_| "初始化 Muse 额度客户端失败".into())
 }
 
-fn map_muse_subscription_value(node: &Value) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
-  let s = if node.get("subscription").and_then(|sub| sub.get("usage")).is_some() {
-    node.get("subscription")?
-  } else {
-    node
-  };
-  let u = s.get("usage")?.as_object()?;
-  let has_usage_keys = ["state", "percentUsed", "percent_used", "quotaStatus", "quota_status"]
-    .iter()
-    .any(|k| u.contains_key(*k));
-  if !has_usage_keys {
-    return None;
-  }
-  let sub_type = s
-    .get("subscriptionType")
-    .or_else(|| s.get("subscription_type"))
-    .and_then(|v| v.as_str())
-    .unwrap_or("");
-  let tier_name = s
-    .get("tier")
-    .and_then(|t| t.get("name"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|t| !t.is_empty());
-  let plan_label = s
-    .get("usageRowLabel")
-    .or_else(|| s.get("usage_row_label"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|t| !t.is_empty())
-    .or(tier_name)
-    .unwrap_or(match sub_type {
-      "PAID" => "订阅版",
-      "COMPLIMENTARY" => "赠送版",
-      "FREE" => "免费版",
-      _ => "基础额度",
-    })
-    .to_string();
-
-  let state_str = u.get("state").and_then(|v| v.as_str()).unwrap_or("");
-  let q_status = u
-    .get("quotaStatus")
-    .or_else(|| u.get("quota_status"))
-    .and_then(|v| v.as_str())
-    .unwrap_or("");
-  let raw_pct = u
-    .get("percentUsed")
-    .or_else(|| u.get("percent_used"))
-    .and_then(|v| v.as_f64());
-  let plan_used_percent = if state_str != "UNLIMITED" {
-    if let Some(p) = raw_pct.filter(|p| p.is_finite()) {
-      Some(p.round().clamp(0.0, 100.0) as u8)
-    } else if q_status == "DEPLETED" {
-      Some(100)
-    } else {
-      None
-    }
-  } else {
-    None
-  };
-
-  let raw_val = s
-    .get("usageRowValueLabel")
-    .or_else(|| s.get("usage_row_value_label"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|t| !t.is_empty())
-    .map(ToString::to_string);
-  let plan_value = raw_val.unwrap_or_else(|| {
-    if state_str == "UNLIMITED" {
-      "无限额度".to_string()
-    } else if let Some(up) = plan_used_percent {
-      format!("已使用 {up}%")
-    } else if q_status == "DEPLETED" {
-      "已用尽".to_string()
-    } else if q_status == "LOW" {
-      "额度偏低".to_string()
-    } else {
-      "额度充足".to_string()
-    }
-  });
-
-  let mut plan_subtext = s
-    .get("statusSubtitle")
-    .or_else(|| s.get("status_subtitle"))
-    .or_else(|| s.get("usageRowFooter"))
-    .or_else(|| s.get("usage_row_footer"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|t| !t.is_empty())
-    .map(ToString::to_string);
-  if plan_subtext.is_none() {
-    if let Some(ts) = u
-      .get("resetsAt")
-      .or_else(|| u.get("resets_at"))
-      .and_then(|v| v.as_f64())
-    {
-      plan_subtext = format_muse_reset_epoch(ts);
-    }
-  }
-
-  let topup_val = s
-    .get("topupRowValueLabel")
-    .or_else(|| s.get("topup_row_value_label"))
-    .and_then(|v| v.as_str())
-    .map(str::trim)
-    .filter(|t| !t.is_empty())
-    .map(ToString::to_string);
-  let topup_bal = s
-    .get("topupBalance")
-    .or_else(|| s.get("topup_balance"))
-    .and_then(|v| v.as_f64());
-  let topup_tot = s
-    .get("topupTotal")
-    .or_else(|| s.get("topup_total"))
-    .and_then(|v| v.as_f64());
-
-  let (extra_label, extra_value, extra_subtext, extra_used_percent) =
-    if topup_val.is_some() || topup_tot.is_some_and(|t| t > 0.0) {
-      let label = s
-        .get("topupRowLabel")
-        .or_else(|| s.get("topup_row_label"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .unwrap_or("额外的使用额度")
-        .to_string();
-      let used_pct = topup_tot
-        .filter(|t| *t > 0.0)
-        .zip(topup_bal)
-        .map(|(t, b)| (((t - b) / t) * 100.0).round().clamp(0.0, 100.0) as u8);
-      let val = topup_val.or_else(|| used_pct.map(|p| format!("已使用 {p}%")));
-      (Some(label), val, Some("从不过期".to_string()), used_pct)
-    } else {
-      (None, None, None, None)
-    };
-
-  let rem_pct = plan_used_percent.map(|p| 100u8.saturating_sub(p));
-  let detail = QuotaDetail {
-    plan_label,
-    plan_value: plan_value.clone(),
-    plan_subtext,
-    plan_used_percent,
-    extra_label,
-    extra_value,
-    extra_subtext,
-    extra_used_percent,
-  };
-  Some((Some(plan_value), rem_pct, detail))
-}
-
-fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
-  if depth > 4 {
-    return None;
-  }
-  if let Some(found) = map_muse_subscription_value(val) {
-    return Some(found);
-  }
-  match val {
-    Value::Object(map) => {
-      for child in map.values() {
-        if let Some(found) = find_muse_sub_in_value(child, depth + 1) {
-          return Some(found);
-        }
-      }
-    }
-    Value::Array(arr) => {
-      for child in arr {
-        if let Some(found) = find_muse_sub_in_value(child, depth + 1) {
-          return Some(found);
-        }
-      }
-    }
-    _ => {}
-  }
-  None
-}
-
-fn parse_muse_subscription_response(body: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
-  for line in body.lines() {
-    let trimmed = line.trim();
-    let Some(start) = trimmed.find(['{', '[']) else {
-      continue;
-    };
-    if let Ok(val) = serde_json::from_str::<Value>(&trimmed[start..]) {
-      if let Some(found) = find_muse_sub_in_value(&val, 0) {
-        return Some(found);
-      }
-    }
-  }
-  None
-}
-
+// Split on ASCII delimiters instead of slicing an arbitrary byte offset in UTF-8.
 fn extract_muse_sub_action_id_from_script(js: &str) -> Option<String> {
-  let needle = "fetchSubscriptionAction";
-  let pos = js.find(needle)?;
-  let window_start = pos.saturating_sub(220);
-  let slice = &js[window_start..pos];
-  let ref_idx = slice.rfind("createServerReference").unwrap_or(0);
-  for part in slice[ref_idx..].split('"').rev() {
-    if (32..=64).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_hexdigit()) {
-      return Some(part.to_string());
-    }
-  }
-  None
+  js.split("createServerReference").skip(1).find_map(|tail| {
+    let args = tail.trim_start_matches(')').trim_start().strip_prefix('(')?;
+    let (args, _) = args.split_once(')')?;
+    let (id, rest) = args.split_once(',')?;
+    let name = rest.rsplit(',').next()?.trim();
+    if !matches!(name, "\"fetchSubscriptionAction\"" | "'fetchSubscriptionAction'") { return None; }
+    let id = id.trim();
+    let id = id.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+      .or_else(|| id.strip_prefix('\'')?.strip_suffix('\''))?;
+    ((32..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
+  })
 }
 
 async fn discover_muse_sub_action_id(
   client: &reqwest::Client,
   cookie_header: &str,
 ) -> Option<String> {
-  let html = client
-    .get(format!("{MUSE_ORIGIN}/"))
+  let page = client.get(format!("{MUSE_ORIGIN}/"))
     .headers(muse_headers(cookie_header, "/"))
-    .send()
-    .await
-    .ok()?
-    .text()
-    .await
-    .ok()?;
-  let mut script_paths = Vec::new();
-  let mut rest = html.as_str();
-  while let Some(idx) = rest.find("/_next/static/") {
-    let sub = &rest[idx..];
-    if let Some(end) = sub.find(['"', '\'']) {
-      let path = &sub[..end];
-      if path.ends_with(".js") && !script_paths.contains(&path.to_string()) {
-        script_paths.push(path.to_string());
-        if script_paths.len() >= 12 {
-          break;
-        }
-      }
-      rest = &sub[end..];
-    } else {
-      break;
-    }
-  }
-  for path in script_paths {
-    if let Ok(resp) = client
-      .get(format!("{MUSE_ORIGIN}{path}"))
-      .headers(muse_headers(cookie_header, path))
-      .send()
-      .await
-    {
-      if let Ok(js) = resp.text().await {
-        if let Some(id) = extract_muse_sub_action_id_from_script(&js) {
-          return Some(id);
-        }
-      }
+    .send().await.ok()?;
+  if page.status().as_u16() != 200 { return None; }
+  let html = page.text().await.ok()?;
+  for path in quota::script_paths(&html) {
+    // No session headers or cookie jar for public bundles.
+    let script = client.get(format!("{MUSE_ORIGIN}{path}")).send().await.ok()?;
+    if script.status().as_u16() != 200 { return None; }
+    if let Some(id) = extract_muse_sub_action_id_from_script(&script.text().await.ok()?) {
+      return Some(id);
     }
   }
   None
@@ -648,7 +416,12 @@ async fn post_muse_sub_action(
   client: &reqwest::Client,
   cookie_header: &str,
   action_id: &str,
-) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+) -> MuseAccountStatus {
+  use quota::Failure;
+  use MuseAccountStatus::Failed;
+  let transport_error = |err: reqwest::Error| {
+    Failed(if err.is_timeout() { Failure::Timeout } else { Failure::Unavailable })
+  };
   let mut h = muse_headers(cookie_header, "/");
   h.insert(
     reqwest::header::ACCEPT,
@@ -661,18 +434,24 @@ async fn post_muse_sub_action(
   if let Ok(v) = reqwest::header::HeaderValue::from_str(action_id) {
     h.insert(reqwest::header::HeaderName::from_static("next-action"), v);
   }
-  let resp = client
+  let resp = match client
     .post(format!("{MUSE_ORIGIN}/"))
     .headers(h)
     .body("[{\"includeAgreement\":true}]")
     .send()
     .await
-    .ok()?;
-  if !resp.status().is_success() {
-    return None;
+  {
+    Ok(resp) => resp,
+    Err(err) => return transport_error(err),
+  };
+  let missing = resp.headers().get("x-nextjs-action-not-found").is_some_and(|v| v == "1");
+  if let Err(reason) = quota::check_status(resp.status().as_u16(), missing) {
+    return Failed(reason);
   }
-  let body = resp.text().await.ok()?;
-  parse_muse_subscription_response(&body)
+  match resp.text().await {
+    Ok(body) => quota::parse(&body),
+    Err(err) => transport_error(err),
+  }
 }
 
 pub async fn fetch_account_status(
@@ -682,43 +461,34 @@ pub async fn fetch_account_status(
   match auth_check(proxy_url, cookie_header).await {
     ProtocolOutcome::NeedsAuth(msg) => return ProtocolOutcome::NeedsAuth(msg),
     ProtocolOutcome::FallbackWebView(msg) => return ProtocolOutcome::FallbackWebView(msg),
-    ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {}
+    ProtocolOutcome::Ok(true) => {}
+    _ => return ProtocolOutcome::FallbackWebView("Muse 暂时无法确认登录状态".into()),
   }
-  let Ok(client) = build_protocol_http_client(proxy_url, 15) else {
-    return ProtocolOutcome::Ok(MuseAccountStatus {
-      quota_text: None,
-      quota_percent: None,
-      quota_detail: None,
-    });
+  let Ok(client) = build_quota_client(proxy_url, 15) else {
+    return ProtocolOutcome::Ok(MuseAccountStatus::Failed(quota::Failure::Unavailable));
   };
-  let action_id = MUSE_SUB_ACTION_ID
-    .get_or_init(|| Mutex::new(None))
-    .lock()
-    .ok()
-    .and_then(|g| g.clone())
+  let cache = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None));
+  let action_id = cache.lock().ok().and_then(|g| g.clone())
     .unwrap_or_else(|| DEFAULT_MUSE_SUB_ACTION_ID.to_string());
+  let first = post_muse_sub_action(&client, cookie_header, &action_id).await;
+  if !matches!(first, MuseAccountStatus::Failed(quota::Failure::ActionExpired)) {
+    return ProtocolOutcome::Ok(first);
+  }
+  let Some(candidate) = discover_muse_sub_action_id(&client, cookie_header).await else {
+    return ProtocolOutcome::Ok(first);
+  };
+  if candidate == action_id { return ProtocolOutcome::Ok(first); }
 
-  let mut parsed = post_muse_sub_action(&client, cookie_header, &action_id).await;
-  if parsed.is_none() {
-    if let Some(fresh_id) = discover_muse_sub_action_id(&client, cookie_header).await {
-      if fresh_id != action_id {
-        if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
-          *g = Some(fresh_id.clone());
-        }
-        parsed = post_muse_sub_action(&client, cookie_header, &fresh_id).await;
+  // One retry only. A late refresh must not overwrite a newer verified ID.
+  let retry = post_muse_sub_action(&client, cookie_header, &candidate).await;
+  if matches!(retry, MuseAccountStatus::Updated(..) | MuseAccountStatus::Empty) {
+    if let Ok(mut current) = cache.lock() {
+      if current.as_deref().unwrap_or(DEFAULT_MUSE_SUB_ACTION_ID) == action_id {
+        *current = Some(candidate);
       }
     }
   }
-
-  let (quota_text, quota_percent, quota_detail) = match parsed {
-    Some((qt, qp, qd)) => (qt, qp, Some(qd)),
-    None => (None, None, None),
-  };
-  ProtocolOutcome::Ok(MuseAccountStatus {
-    quota_text,
-    quota_percent,
-    quota_detail,
-  })
+  ProtocolOutcome::Ok(retry)
 }
 
 async fn post_muse_json_with_retry(
@@ -11993,8 +11763,8 @@ mod tests {
   #[test]
   fn parse_muse_subscription_rsc_extracts_usage_and_topup() {
     let rsc = "0:[\"$\",\"$L1\",null,{}]\n1:{\"subscription\":{\"subscriptionType\":\"PAID\",\"tier\":{\"name\":\"Plus\"},\"usage\":{\"state\":\"ACTIVE\",\"percentUsed\":42.4,\"quotaStatus\":\"NORMAL\"},\"topupBalance\":30,\"topupTotal\":100}}\n";
-    let (qt, rem, detail) = parse_muse_subscription_response(rsc).expect("should parse rsc");
-    assert_eq!(qt.as_deref(), Some("已使用 42%"));
+    let MuseAccountStatus::Updated(qt, rem, detail) = quota::parse(rsc) else { panic!("should parse rsc") };
+    assert_eq!(qt, "已使用 42%");
     assert_eq!(rem, Some(58));
     assert_eq!(detail.plan_label, "Plus");
     assert_eq!(detail.plan_used_percent, Some(42));

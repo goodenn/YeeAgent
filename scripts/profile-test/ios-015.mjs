@@ -19,3 +19,23 @@ assert.deepEqual(links("[x](javascript:alert(1))"), []);
 assert.deepEqual(links("`[code](https://example.org/)`"), []);
 assert.ok(!render('[<link>](https://example.org/)', []).includes('<link>'));
 console.log("PASS inline message links: balanced, escaped, multiple, punctuation and code");
+
+const i18n = fs.readFileSync("src/i18n.ts", "utf8");
+const quotaUi = strip(i18n.slice(i18n.indexOf("const CJK_RE"), i18n.indexOf("export function tError("))
+  .replace("export function tBackend", "function tBackend") + "\n" +
+  source.slice(source.indexOf("function museQuotaHint("), source.indexOf("function renderAccountRowHtml(")) +
+  "\n({ tBackend, museQuotaHint })");
+for (const language of ["zh-CN", "en"]) {
+  const { tBackend, museQuotaHint } = vm.runInNewContext(quotaUi, { language, translations: {}, escapeHtml: s => s });
+  const hint = "额度刷新触发限流（429），显示上次记录（最近成功：1800000001000）";
+  const state = { museQuotaHints: { a: hint } };
+  const row = museQuotaHint(state, { providerId: "muse", uuid: "a" });
+  assert.ok(row.includes("429") && !row.includes("1800000001000"));
+  assert.ok(row.includes(new Date(1800000001000).toLocaleString(language === "en" ? "en-US" : "zh-CN")));
+  assert.equal(museQuotaHint(state, { providerId: "dot", uuid: "a" }), "");
+  assert.equal(museQuotaHint(state, { providerId: "muse", uuid: "b" }), "");
+  const unknown = tBackend("Muse 状态已同步，额度刷新超时，额度未知");
+  assert.match(unknown, language === "en" ? /timed out.*Quota unknown/ : /超时，额度未知/);
+  assert.match(tBackend("暂无额度记录"), language === "en" ? /No quota record/ : /暂无额度记录/);
+}
+console.log("PASS Muse quota hints: scoped, timestamp localized, unknown and empty distinct");

@@ -22,6 +22,21 @@ source += part(dot, "fn confirmed_dot_user_id(", "async fn send_and_receive_via_
 source += part(direct, "async fn read_ios_cookie_with_retry", "\n}")+"\n}\n"
 muse = Path("src-tauri/src/protocol_muse.rs").read_text()
 source += part(muse, "fn muse_auth_state(", "\n}")+"\n}\n"
+# Compile the actual request decision, parser, cache and manager update against
+# deterministic HTTP fixtures. Any unplanned request fails the test.
+storage = Path("src-tauri/src/storage.rs").read_text()
+source += "mod protocol_muse;\n"
+# Exercise the exact iOS domain filter before the cookie snapshot loses host metadata.
+source += "struct Cookie { domain: &'static str, path: String, name: String, value: String }\n"
+source += "fn scoped_muse_snapshot(cookies: Vec<Cookie>) -> Result<String, String> {\n"
+source += part(direct, "return crate::protocol_muse::muse_cookies::snapshot(cookies.into_iter()", ";").replace("crate::protocol_muse::muse_cookies::", "muse_cookies::") + ";\n}\n"
+quota_source = Path("scripts/profile-test/muse-quota.rs").read_text()
+quota_source += part(muse, "fn extract_muse_sub_action_id_from_script(", "async fn post_muse_json_with_retry(")
+quota_source += "impl Manager {\n" + part(direct, "  pub(super) fn apply_muse_quota_locked(", "  async fn report_muse_quota_timeout(") + "}\n"
+source += "pub mod storage { use serde::{Deserialize,Serialize};\n"
+source += "#[derive(Debug,Clone,PartialEq,Eq,Default,Serialize,Deserialize)]\n#[serde(rename_all=\"camelCase\")]\n"
+source += part(storage, "pub struct QuotaDetail {", "\n}") + "\n}\n"
+source += "pub use crate::protocol_muse::AccountRecord; }\n"
 source += part(dot, "pub fn oauth_credentials_path(", "\n}")+"\n}\n"
 source += "#[derive(Clone,serde::Serialize,serde::Deserialize)]\n" + part(dot, "pub struct DotOAuthCredentials {", "\n}")+"\n}\n"
 source += r'''
@@ -81,11 +96,24 @@ fn muse_auth_responses() {
 #[test]
 fn scoped_cookies() {
   use muse_cookies::{for_path,snapshot};
-  let items=snapshot(vec![("/".into(),"a".into(),"1".into()),("/api".into(),"b".into(),"2".into())]).unwrap();
+  let row = |domain, path: &str, name: &str, value: &str| Cookie {
+    domain, path: path.into(), name: name.into(), value: value.into(),
+  };
+  let items = scoped_muse_snapshot(vec![
+    row("muse.ai", "/", "a", "1"), row(".MUSE.AI", "/api", "b", "2"),
+    row("www.muse.ai", "/", "sub", "3"), row("muse.ai.invalid", "/", "foreign", "4"),
+    row("notmuse.ai", "/api", "suffix", "5"),
+  ]).unwrap();
   assert_eq!(for_path(&items,"/api/auth/check"),"b=2; a=1");
   assert_eq!(for_path(&items,"/api"),"b=2; a=1");
   assert_eq!(for_path(&items,"/api?q=1#x"),"b=2; a=1");
   assert_eq!(for_path(&items,"/api2"),"a=1");
+  assert_eq!(for_path(&items,"/api#part?x=/other"),"b=2; a=1");
+  assert_eq!(for_path(&items,"/api%2Fchild"),"a=1");
+  assert_eq!(for_path(&items,"/other?path=/api"),"a=1");
+  let slash = snapshot(vec![("/api/".into(), "scope".into(), "1".into())]).unwrap();
+  assert_eq!(for_path(&slash,"/api"),"");
+  assert_eq!(for_path(&slash,"/api/child#x"),"scope=1");
   assert_eq!(for_path(&items,"/"),"a=1");
   assert_eq!(for_path("malformed","/"),"");
 }
@@ -127,6 +155,9 @@ with TemporaryDirectory() as root:
     d=Path(root)
     (d/"src").mkdir()
     (d/"src/lib.rs").write_text(source)
+    (d/"src/protocol_muse.rs").write_text(quota_source)
+    (d/"src/protocol_muse").mkdir()
+    (d/"src/protocol_muse/quota.rs").write_bytes(Path("src-tauri/src/protocol_muse/quota.rs").read_bytes())
     for filename in ("dot_keychain.rs", "muse_cookies.rs"):
         (d/"src"/filename).write_bytes(Path("src-tauri/src", filename).read_bytes())
     (d/"Cargo.toml").write_text("""[package]

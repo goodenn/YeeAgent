@@ -706,11 +706,7 @@ impl SessionManager {
           let Ok(_permit) = sem_l.acquire_owned().await else {
             return;
           };
-          let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            mgr_lw.refresh_lightweight_account_status(&app_lw, key, false),
-          )
-          .await;
+          mgr_lw.refresh_lightweight_bounded(&app_lw, key).await;
           tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         });
       }
@@ -923,11 +919,7 @@ impl SessionManager {
             let Ok(_permit) = sem_l.acquire_owned().await else {
               return;
             };
-            let _ = tokio::time::timeout(
-              std::time::Duration::from_secs(15),
-              mgr_lw.refresh_lightweight_account_status(&app_lw, key, false),
-            )
-            .await;
+            mgr_lw.refresh_lightweight_bounded(&app_lw, key).await;
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
           });
         }
@@ -6304,25 +6296,13 @@ impl SessionManager {
             if let crate::protocol_client::ProtocolOutcome::Ok(st) =
               crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
             {
-              if st.quota_text.is_some() || st.quota_percent.is_some() || st.quota_detail.is_some() {
-                let snap_opt = {
-                  let mut locked = mgr_muse.inner.lock().await;
-                  Self::apply_detected_metadata_locked(
-                    &mut locked,
-                    &key_muse,
-                    0,
-                    None,
-                    None,
-                    None,
-                    st.quota_text,
-                    st.quota_percent,
-                    st.quota_detail,
-                  )
-                  .0
-                };
-                if let Some(snap) = snap_opt {
-                  mgr_muse.emit_snapshot(&app_muse, &snap);
-                }
+              let mut locked = mgr_muse.inner.lock().await;
+              let (changed, hint_changed) = Self::apply_muse_quota_locked(&mut locked, &key_muse, st, false);
+              if changed { locked.persist_or_notify(MessageWrites::Unchanged); }
+              if changed || hint_changed {
+                let snap = Self::snapshot_from_locked(&locked);
+                drop(locked);
+                mgr_muse.emit_snapshot(&app_muse, &snap);
               }
             }
           }

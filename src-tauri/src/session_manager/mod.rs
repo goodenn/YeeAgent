@@ -136,6 +136,8 @@ pub struct ManagerSnapshot {
   pub platform: &'static str,
   pub providers: Vec<ProviderInfo>,
   pub accounts: Vec<AccountRecord>,
+  #[serde(skip_serializing_if = "HashMap::is_empty")]
+  pub muse_quota_hints: HashMap<String, String>,
   pub selected_provider_id: ProviderId,
   pub active_account: Option<AccountKey>,
   pub switching_account: Option<AccountKey>,
@@ -534,6 +536,7 @@ pub(crate) struct InnerState {
   account_cooldown_until_ms: HashMap<AccountKey, u64>,
   paused_profiles: HashSet<AccountKey>,
   account_page_errors: HashMap<AccountKey, String>,
+  muse_quota_history: HashMap<String, crate::protocol_muse::quota::History>,
   cookie_identity_hints: HashMap<AccountKey, String>,
   recent_synced_cookie_keys: HashMap<AccountKey, u64>,
   cue_browser_waiting_uuid: Option<String>,
@@ -1463,6 +1466,7 @@ impl SessionManager {
         account_cooldown_until_ms: HashMap::new(),
         paused_profiles: HashSet::new(),
         account_page_errors: HashMap::new(),
+        muse_quota_history: HashMap::new(),
         cookie_identity_hints: HashMap::new(),
         recent_synced_cookie_keys: HashMap::new(),
         cue_browser_waiting_uuid: None,
@@ -2914,6 +2918,12 @@ impl SessionManager {
       platform: current_platform_name(),
       providers,
       accounts: locked.store.accounts.clone(),
+      muse_quota_hints: locked.store.accounts.iter()
+        .filter(|a| a.provider_id.is_muse() && a.auth_state == AuthState::Authenticated)
+        .filter_map(|a| {
+          let hint = locked.muse_quota_history.get(&a.uuid)?.hint_for(a)?;
+          Some((a.uuid.clone(), hint.to_owned()))
+        }).collect(),
       selected_provider_id: locked.selected_provider_id.clone(),
       active_account,
       switching_account,

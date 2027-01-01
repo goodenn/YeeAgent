@@ -917,6 +917,7 @@ export interface ManagerSnapshot {
   platform: string;
   providers: ProviderInfo[];
   accounts: AccountRecord[];
+  museQuotaHints?: Record<string, string>;
   selectedProviderId: ProviderId;
   activeAccount: AccountKey | null;
   switchingAccount: AccountKey | null;

@@ -131,6 +131,9 @@ const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
   "已同步 ChatGPT Dot 协议状态与额度信息": "Synced ChatGPT Dot status and quota",
   "已同步 Hark 轻量协议状态与额度": "Synced Hark status and quota",
   "已同步 Muse 轻量协议状态与额度": "Synced Muse status and quota",
+  "暂无额度记录": "No quota record",
+  "Muse 状态已同步，暂无额度记录": "Muse status synced. No quota record.",
+  "Muse 暂时无法确认登录状态": "Muse sign-in status could not be verified.",
   "已同步小豆协议状态与额度": "Synced Xiaodou status and quota",
   "已通过 Cookie 更新账号登录态并刷新页面": "Session updated via cookie and page reloaded",
   "已通过 Cookie 更新账号登录态，点击账号即可加载": "Session updated via cookie. Click the account to load",
@@ -534,6 +537,18 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
 ];
 
 export function tBackend(source: string): string {
+  const quota = source?.match(/^(Muse 状态已同步，)?额度刷新(失败|触发限流（429）|超时)，(?:额度未知|显示上次记录（最近成功：(\d+|未知)）)$/);
+  if (quota) {
+    const [, synced, reason, timestamp] = quota;
+    const english = language === "en";
+    const last = timestamp && timestamp !== "未知"
+      ? new Date(Number(timestamp)).toLocaleString(english ? "en-US" : "zh-CN")
+      : english ? "unknown" : "未知";
+    if (!english) return timestamp ? source.replace(timestamp, last) : source;
+    const issue = reason === "触发限流（429）" ? "rate limited (429)" : reason === "超时" ? "timed out" : "failed";
+    const detail = timestamp ? "Showing saved quota (last successful refresh: " + last + ")." : "Quota unknown.";
+    return (synced ? "Muse status synced. " : "") + "Quota refresh " + issue + ". " + detail;
+  }
   if (language !== "en" || !source || !CJK_RE.test(source)) {
     return source;
   }

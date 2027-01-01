@@ -17086,6 +17086,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               <td class="dash-status" data-label="${tHtml("登录态")}"><span class="dash-status-pill ${statusCls}">${escapeHtml(statusTxt)}</span></td>
                               <td class="dash-quota" data-label="${tHtml("额度 / 重置")}">
                                 <div>${escapeHtml(acc.quotaText ? tBackend(acc.quotaText) : pres.state === "limited" ? t("已耗尽") : "—")}</div>
+                                ${museQuotaHint(state, acc)}
                                 ${pres.resetText ? `<div class="dash-sub-note">${tHtml("重置: {0}", escapeHtml(pres.resetText))}</div>` : ""}
                               </td>
                               <td class="dash-cookie" data-label="${tHtml("Cookie 有效期")}"><span class="dash-cookie-pill ${ck?.tone ?? "normal"}">${escapeHtml(isCustom ? t("不校验") : ck?.shortText ?? (acc.authState === "logged_out" ? t("未登录") : t("有效/未知")))}</span></td>
@@ -17807,6 +17808,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   `;
 }
 
+function museQuotaHint(state: ManagerSnapshot, acc: AccountRecord): string {
+  const hint = acc.providerId === "muse" ? state.museQuotaHints?.[acc.uuid] : undefined;
+  return hint ? `<div class="dash-sub-note">${escapeHtml(tBackend(hint))}</div>` : "";
+}
+
 function renderAccountRowHtml(
   state: ManagerSnapshot,
   acc: AccountRecord,
@@ -18014,6 +18020,7 @@ function renderAccountRowHtml(
         </div>
       </div>
       ${!isLoggedOut && !hasPageError && acc.quotaDetail ? renderQuotaDetailPanel(acc.quotaDetail, alertStatus, extraDepleted) : ""}
+      ${museQuotaHint(state, acc)}
       ${!isLoggedOut && !hasPageError ? renderMuseVideoQuotaCard(acc) : ""}
       ${hasDetail && cookieInfo ? `<div class="cookie-expiry-line ${cookieInfo.tone}" title="${escapeHtml(cookieInfo.tooltip)}"><span class="cookie-expiry-dot"></span><span>${escapeHtml(cookieInfo.shortText)}</span></div>` : ""}
     </div>
