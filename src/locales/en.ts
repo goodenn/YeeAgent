@@ -1,4 +1,9 @@
 export const english: Record<string, string> = {
+  "关于": "About",
+  "关于 YeeAgent": "About YeeAgent",
+  "当前版本": "Version",
+  "未记录": "Unavailable",
+  "复制版本信息": "Copy details",
   "界面语言": "Language",
   "跟随系统": "System default",
   "纽约": "New York",

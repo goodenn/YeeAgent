@@ -7,7 +7,16 @@ export IPHONEOS_DEPLOYMENT_TARGET="17.0"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# One local metadata source for the offline About panel and the device archive.
+export VITE_YEE_VERSION="$(node -p "require('./src-tauri/tauri.ios.conf.json').version")"
+export VITE_YEE_BUILD="${GITHUB_RUN_NUMBER:-${BUILD_NUMBER:-$VITE_YEE_VERSION}}"
+export VITE_YEE_COMMIT="${GITHUB_SHA:-${CM_COMMIT:-$(git rev-parse --verify HEAD 2>/dev/null || true)}}"
+[[ "$VITE_YEE_BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || exit 1
+[[ -z "$VITE_YEE_COMMIT" || "$VITE_YEE_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]] || exit 1
 npm run build
+if [[ -n "$VITE_YEE_COMMIT" ]]; then
+  grep -Fq "$VITE_YEE_COMMIT" dist/assets/*.js || { echo "Missing offline revision"; exit 1; }
+fi
 
 if [ ! -f "src-tauri/gen/apple/project.yml" ]; then
   npm run tauri -- ios init --ci --skip-targets-install
@@ -42,6 +51,7 @@ cp -f "$LIB_SRC" "$LIB_DST_DIR/libapp.a"
 
 python3 - "$ROOT_DIR/src-tauri/gen/apple/project.yml" "$ROOT_DIR/src-tauri/tauri.ios.conf.json" <<'PY'
 import json
+import os
 import pathlib
 import re
 import sys
@@ -58,7 +68,7 @@ text = re.sub(
 )
 text = re.sub(
     r"(?m)^(\s*CFBundleVersion:\s*).*$",
-    rf'\1"{app_version}"',
+    rf'\1"{os.environ["VITE_YEE_BUILD"]}"',
     text,
 )
 
@@ -205,6 +215,11 @@ APP_PATH="$(find "$BUILD_DIR" -maxdepth 1 -name '*.app' -print -quit)"
 if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
   echo "未找到构建产物 .app" >&2
   exit 1
+fi
+
+[[ "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" == "$VITE_YEE_BUILD" ]] || exit 1
+if [[ -n "$VITE_YEE_COMMIT" ]]; then
+  plutil -replace YeeAgentCommit -string "$VITE_YEE_COMMIT" "$APP_PATH/Info.plist"
 fi
 
 ICON_SRC_DIR="$ROOT_DIR/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset"

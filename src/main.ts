@@ -18726,6 +18726,30 @@ function renderPlatformVisibility(state: ManagerSnapshot): string {
   }).join("")}</div>`;
 }
 
+const iosVersion = import.meta.env.VITE_YEE_VERSION || "–";
+function showIosAbout(): void {
+  if (snapshot?.platform !== "ios" || document.getElementById("yee-about")) return;
+  const build = import.meta.env.VITE_YEE_BUILD || iosVersion;
+  const revision = import.meta.env.VITE_YEE_COMMIT || t("未记录");
+  const info = `YeeAgent ${iosVersion} (Build ${build})\nGit Commit ${revision}`;
+  const dialog = document.createElement("dialog");
+  dialog.id = "yee-about";
+  dialog.className = "yee-discard";
+  dialog.setAttribute("aria-labelledby", "yee-about-title");
+  dialog.innerHTML = `<h2 id="yee-about-title">${tHtml("关于 YeeAgent")}</h2>
+    <dl><dt>${tHtml("当前版本")}</dt><dd>${escapeHtml(iosVersion)}</dd>
+    <dt>Build</dt><dd>${escapeHtml(build)}</dd>
+    <dt>Git Commit</dt><dd>${escapeHtml(revision)}</dd></dl>
+    <form method="dialog"><button type="button">${tHtml("复制版本信息")}</button>
+    <button autofocus>${tHtml("关闭")}</button></form>`;
+  const copy = dialog.querySelector<HTMLButtonElement>("button[type=button]")!;
+  copy.onclick = () => void copyTextWithFlash(info, copy);
+  dialog.addEventListener("close", () => dialog.remove(), {once:true});
+  dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function renderMobileMeTab(state: ManagerSnapshot): string {
   const supportsPool = supportsAccountProxy(state.platform);
   const poolCount = (state.proxyPools ?? []).length;
@@ -18740,7 +18764,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
         <div class="me-profile-card yee-local-profile">
           ${renderAppLogoSvg("me-profile-logo")}
           <div class="me-profile-meta">
-            <div class="me-profile-name">YeeAgent</div>
+            <div class="me-profile-name">YeeAgent${state.platform === "ios" ? ` <button id="yee-about-btn" type="button">${tHtml("关于")} · v${escapeHtml(iosVersion)} ›</button>` : ""}</div>
             <div class="me-profile-sub">本地账号管理 · ${state.accounts.length} 个账号 · ${state.groupChats.length} 个群聊</div>
             <div class="yee-privacy-label">社区版 · 无广告 · 无遥测</div>
           </div>
@@ -27741,6 +27765,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   }
 
+  document.querySelector("#yee-about-btn")?.addEventListener("click", showIosAbout);
   document.querySelector("#settings-btn")?.addEventListener("click", () => {
     void openSettingsModal();
   });

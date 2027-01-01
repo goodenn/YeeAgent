@@ -20825,6 +20825,10 @@ html[data-theme="dark"] .pool-warn-hint {
   background: var(--wx-mob-active);
 }
 .yee-local-profile { min-height: 80px; }
+#yee-about-btn { color:var(--text-sub); background:none; border:0; font:inherit; font-size:13px; font-weight:500; padding:10px 8px; margin:-10px 0; }
+#yee-about dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:14px; margin:0 0 22px; font-size:14px; }
+#yee-about dt { opacity:.75; }
+#yee-about dd { margin:0; text-align:right; font:13px/1.45 ui-monospace,monospace; overflow-wrap:anywhere; -webkit-user-select:text; user-select:text; }
 .yee-privacy-label { margin-top: 5px; font-size: 11px; color: var(--text-sub); }
 .wx-mobile .mobile-bottom-nav,
 :root[data-theme="dark"] .wx-mobile .mobile-bottom-nav {
