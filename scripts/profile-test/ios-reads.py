@@ -16,6 +16,7 @@ fn extract_dot_item_media(_: &Value) -> Vec<GroupMediaAttachment> {vec![]}
 fn extract_markdown_media_urls(_: &str,_:&mut Vec<GroupMediaAttachment>,_:&mut HashSet<String>){}
 """
 source += part(dot, "fn non_empty_str(", "\n}")+"\n}\n"
+source += part(dot, "fn validated_dot_room(", "async fn ensure_dot_messaging_room(")
 source += part(dot, "fn extract_raw_message_text(", "#[derive(Debug, Clone)]\npub struct DotSendResult").replace(", Serialize, Deserialize","")
 source += part(dot, "#[derive(Debug, Default, PartialEq, Eq)]\npub struct RoomReplySnapshot", "fn sanitize_dot_multipart_filename")
 source += part(dot, "fn confirmed_dot_user_id(", "async fn send_and_receive_via_messaging_room(")
@@ -116,6 +117,23 @@ fn scoped_cookies() {
   assert_eq!(for_path(&slash,"/api/child#x"),"scope=1");
   assert_eq!(for_path(&items,"/"),"a=1");
   assert_eq!(for_path("malformed","/"),"");
+}
+#[test]
+fn dot_room_requires_matching_identity() {
+  for data in [json!({"id":"p","messaging_room_id":"r"}),
+               json!({"profile":{"id":"p","messaging_room_preview":{"id":"r"}}}),
+               json!({"profile":{"id":"p"},"messaging_room_id":"r"})] {
+    assert_eq!(validated_dot_room(&data,"p"),Some(("r".to_string(),None)));
+  }
+  for data in [json!({"id":"q","messaging_room_id":"r"}),
+               json!({"profile":{"id":"q","messaging_room_id":"r"}}),
+               json!({"profile":{"id":"p"},"id":"q","messaging_room_id":"r"}),
+               json!({"profile":null,"id":"p","messaging_room_id":"r"}),
+               json!({"messaging_room_id":"r"}),json!({"id":1,"messaging_room_id":"r"}),
+               json!({"id":"p","messaging_room_id":"r","messaging_room_preview":{"id":"s"}}),
+               json!({"id":"p","messaging_room_id":" "})] {
+    assert!(validated_dot_room(&data,"p").is_none());
+  }
 }
 #[test]
 fn room_recovery() {

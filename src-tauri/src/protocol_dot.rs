@@ -471,6 +471,29 @@ async fn ensure_dot_resumed(
   }
 }
 
+// Validate both representations before changing the selected profile.
+// A bare room ID is not an assistant binding. Never fall through on malformed data.
+fn validated_dot_room(val: &Value, expected: &str) -> Option<(String, Option<String>)> {
+  let node = val.get("profile").unwrap_or(val);
+  if non_empty_str(node.get("id"))?.as_str() != expected { return None; }
+  let mut room = None;
+  for obj in [node, val] {
+    for field in ["id", "profile_id"] {
+      if obj.get(field).is_some() && non_empty_str(obj.get(field))?.as_str() != expected {
+        return None;
+      }
+    }
+    for value in [obj.get("messaging_room_id"), obj.pointer("/messaging_room_preview/id")]
+      .into_iter().flatten().filter(|v| !v.is_null())
+    {
+      let id = non_empty_str(Some(value))?;
+      if room.as_ref().is_some_and(|prior| prior != &id) { return None; }
+      room = Some(id);
+    }
+  }
+  Some((room?, non_empty_str(node.get("active_root_thread_id"))))
+}
+
 async fn ensure_dot_messaging_room(
   client: &reqwest::Client,
   proxy_url: Option<&Url>,
@@ -495,23 +518,12 @@ async fn ensure_dot_messaging_room(
     ProtocolOutcome::FallbackWebView(m) => return ProtocolOutcome::FallbackWebView(m),
     ProtocolOutcome::NeedsApproval { .. } => unreachable!(),
   };
-  if let Some(updated) = parse_single_dot_profile(&val) {
-    if val.get("profile").is_some() && updated.id != profile.id {
-      return ProtocolOutcome::FallbackWebView("助手身份不一致".into());
-    }
-    if let Some(rid) = updated.messaging_room_id {
-      profile.messaging_room_id = Some(rid.clone());
-      if updated.active_root_thread_id.is_some() {
-        profile.active_root_thread_id = updated.active_root_thread_id;
-      }
-      return ProtocolOutcome::Ok(rid);
-    }
-  }
-  if let Some(rid) = non_empty_str(val.get("messaging_room_id")) {
-    profile.messaging_room_id = Some(rid.clone());
-    return ProtocolOutcome::Ok(rid);
-  }
-  ProtocolOutcome::FallbackWebView("未能获取 Dot 聊天房间 ID".to_string())
+  let Some((rid, thread)) = validated_dot_room(&val, &profile.id) else {
+    return ProtocolOutcome::FallbackWebView("无法核对助手身份及房间 ID".into());
+  };
+  profile.messaging_room_id = Some(rid.clone());
+  if thread.is_some() { profile.active_root_thread_id = thread; }
+  ProtocolOutcome::Ok(rid)
 }
 
 pub fn extract_dot_avatar_candidates(
