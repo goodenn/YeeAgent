@@ -1,49 +1,86 @@
-# Codemagic CI: build the unsigned iOS IPA for YeeAgent (Tauri 2, community edition).
-# Mirrors .github/workflows/yeeagent-ios.yml from the 0.10.11 baseline:
-# Node 22 + Go 1.25 + Rust stable (aarch64-apple-ios) + xcodegen, then the
-# repo's own scripts/build-ios-ipa.sh. Minimum iOS version is 17.0
-# (src-tauri/tauri.conf.json). No code signing; the IPA is unsigned.
 workflows:
-  ios-unsigned:
-    name: iOS unsigned IPA (community)
+  verify-0116:
+    name: YeeAgent 0116 isolated macOS tests
     instance_type: mac_mini_m2
-    max_build_duration: 60
+    max_build_duration: 20
     environment:
       node: 22
       xcode: latest
       vars:
         DIEHAO_EDITION: "community"
-    cache:
-      cache_paths:
-        - ~/.npm
-        - ~/.cargo/registry
-        - ~/.cargo/git
-    # Manual builds only on this trial branch.
     scripts:
-      - name: Install Go
+      - name: Run original workflow checks and repeat WebKit in a fresh process
         script: |
-          if ! command -v go >/dev/null 2>&1; then
-            brew install go
-          fi
-          go version
-      - name: Install Rust toolchain
-        script: |
+          set -eo pipefail
+          out="$PWD/verify-0116"
+          mkdir -p "$out"
+          failed=0
+          git rev-parse HEAD > "$out/base.txt"
+          git rev-parse HEAD^ >> "$out/base.txt"
+          xcodebuild -version >> "$out/base.txt"
+          sw_vers >> "$out/base.txt"
+          uname -m >> "$out/base.txt"
+          node -v >> "$out/base.txt"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
           fi
           source "$HOME/.cargo/env"
-          rustup target add aarch64-apple-ios
           rustup component add llvm-tools
-          rustc --version
-      - name: Install xcodegen
-        script: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen --version
-      - name: Install JS dependencies
-        script: npm ci
-      - name: Build unsigned IPA
-        script: |
-          source "$HOME/.cargo/env"
-          bash scripts/build-ios-ipa.sh
+          rustc --version >> "$out/base.txt"
+          cat > "$out/layout.sh" <<'EOS'
+          set -eo pipefail
+          swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift src-tauri/plugins/account-session/ios/Sources/ProfileCookieStore.swift scripts/profile-test/muse-store.swift scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit
+          /tmp/yee-layout
+
+          EOS
+          bash "$out/layout.sh" > "$out/layout.log" 2>&1 || failed=1
+          tail -30 "$out/layout.log"
+          cat > "$out/repeat.sh" <<'EOS'
+          set -eo pipefail
+          /tmp/yee-layout
+          EOS
+          bash "$out/repeat.sh" > "$out/repeat.log" 2>&1 || failed=1
+          tail -30 "$out/repeat.log"
+          cat > "$out/prebuild.sh" <<'EOS'
+          set -eo pipefail
+          printf '#[path="%s/src-tauri/src/dot_frames.rs"] mod frames;\n' "$PWD" >/tmp/dot_frames_test.rs
+          rustc --edition 2021 --test /tmp/dot_frames_test.rs -o /tmp/yee-dot-test
+          /tmp/yee-dot-test
+          swiftc -parse src-tauri/plugins/account-session/ios/Sources/*.swift src-tauri/plugins/account-session/ios/Sources/Native/*.swift
+          swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/Native/NativeAccountBridge.swift scripts/profile-test/native-accounts.swift -o /tmp/yeeagent-native-accounts
+          /tmp/yeeagent-native-accounts
+          node scripts/test-ios-direct.mjs
+          node scripts/profile-test/muse-identity-tests.mjs
+          node scripts/profile-test/ios-014.mjs
+          node scripts/profile-test/v0101-regressions.mjs
+          node scripts/profile-test/ios-015.mjs
+          swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift src-tauri/plugins/account-session/ios/Sources/MuseNavigation.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
+          /tmp/yeeagent-safety-tests
+          python3 scripts/profile-test/server.py > /tmp/yeeagent-profile-test.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8765/ >/dev/null || { cat /tmp/yeeagent-profile-test.log; exit 1; }
+          swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
+          /tmp/yeeagent-webkit-tests
+
+          EOS
+          bash "$out/prebuild.sh" > "$out/prebuild.log" 2>&1 || failed=1
+          tail -30 "$out/prebuild.log"
+          cat > "$out/postbuild.sh" <<'EOS'
+          set -eo pipefail
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios
+          node scripts/test-ios-direct.mjs
+          python3 scripts/profile-test/ios-reads.py
+          python3 scripts/profile-test/native-accounts.py
+
+          EOS
+          bash "$out/postbuild.sh" > "$out/postbuild.log" 2>&1 || failed=1
+          tail -30 "$out/postbuild.log"
+          zip -qr YeeAgent-0116-macOS-tests.zip verify-0116
+          exit "$failed"
     artifacts:
-      - src-tauri/target/ios/*.ipa
+      - YeeAgent-0116-macOS-tests.zip
