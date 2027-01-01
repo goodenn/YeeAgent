@@ -46,3 +46,105 @@ workflows:
           bash scripts/build-ios-ipa.sh
     artifacts:
       - src-tauri/target/ios/*.ipa
+
+  native-acceptance:
+    name: Native iOS acceptance (unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 100
+    environment:
+      node: 22
+      xcode: "27.2"
+      vars:
+        DIEHAO_EDITION: "community"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/.cargo/registry
+        - ~/.cargo/git
+    scripts:
+      - name: Native build and regression suite
+        script: |
+          #!/bin/bash
+          set -eo pipefail
+          test "$CM_BRANCH" = yeeagent-ios-native
+          test ! -e src-tauri/src/extensions_local/mod.rs
+          unset DIEHAO_SERVER_URL DIEHAO_PRO_PUBLIC_KEY_B64 MAAM_RELAY_URL
+          mkdir -p validation
+          exec > >(tee validation/full.log) 2>&1
+          git rev-parse HEAD
+          xcodebuild -version
+          uname -m
+          node -v
+          command -v go >/dev/null || brew install go
+          go version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v rustup >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          if test -f "$HOME/.cargo/env"; then source "$HOME/.cargo/env"; fi
+          rustup toolchain install stable --profile minimal
+          export RUSTUP_TOOLCHAIN=stable
+          rustup target add aarch64-apple-ios
+          rustup component add llvm-tools
+          rustc -V
+          npm ci
+          failed=0
+          run_check() {
+            local name="$1"
+            shift
+            set +e
+            "$@" 2>&1 | tee "validation/$name.log"
+            local rc=$?
+            set -e
+            echo "$name exit=$rc" | tee -a validation/results.txt
+            if [ "$rc" -ne 0 ]; then failed=1; fi
+          }
+          run_check frames bash -eo pipefail -c 'printf '"'"'#[path="%s/src-tauri/src/dot_frames.rs"] mod frames;\n'"'"' "$PWD" >/tmp/dot_frames_test.rs
+          rustc --edition 2021 --test /tmp/dot_frames_test.rs -o /tmp/yee-dot-test
+          /tmp/yee-dot-test'
+          run_check swift-parse bash -eo pipefail -c 'swiftc -parse src-tauri/plugins/account-session/ios/Sources/*.swift src-tauri/plugins/account-session/ios/Sources/Native/*.swift'
+          run_check native-swift bash -eo pipefail -c 'swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/Native/NativeAccountBridge.swift scripts/profile-test/native-accounts.swift -o /tmp/yeeagent-native-accounts
+          /tmp/yeeagent-native-accounts'
+          run_check test-ios-direct bash -eo pipefail -c 'node scripts/test-ios-direct.mjs'
+          run_check muse-identity-tests bash -eo pipefail -c 'node scripts/profile-test/muse-identity-tests.mjs'
+          run_check ios-014 bash -eo pipefail -c 'node scripts/profile-test/ios-014.mjs'
+          run_check v0101-regressions bash -eo pipefail -c 'node scripts/profile-test/v0101-regressions.mjs'
+          run_check ios-015 bash -eo pipefail -c 'node scripts/profile-test/ios-015.mjs'
+          run_check safety bash -eo pipefail -c 'swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift src-tauri/plugins/account-session/ios/Sources/MuseNavigation.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
+          /tmp/yeeagent-safety-tests'
+          run_check webkit bash -eo pipefail -c 'python3 scripts/profile-test/server.py > /tmp/yeeagent-profile-test.log 2>&1 &
+          server=$!
+          trap '"'"'kill "$server" 2>/dev/null || true'"'"' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8765/ >/dev/null || { cat /tmp/yeeagent-profile-test.log; exit 1; }
+          swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift scripts/profile-test/webkit-tests.swift -o /tmp/yeeagent-webkit-tests -framework AppKit -framework WebKit
+          /tmp/yeeagent-webkit-tests'
+          run_check ipa-build bash scripts/build-ios-ipa.sh
+          run_check direct-post bash -eo pipefail -c 'node scripts/test-ios-direct.mjs'
+          run_check ios-reads bash -eo pipefail -c 'python3 scripts/profile-test/ios-reads.py'
+          run_check native-accounts bash -eo pipefail -c 'python3 scripts/profile-test/native-accounts.py'
+          run_check layout-compile bash -eo pipefail -c 'swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift src-tauri/plugins/account-session/ios/Sources/ProfileCookieStore.swift scripts/profile-test/muse-store.swift scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit'
+          run_check layout python3 -c 'import subprocess,sys; sys.exit(subprocess.run(["/tmp/yee-layout"],timeout=150).returncode)'
+          if ! grep -qx 'layout exit=0' validation/results.txt; then
+            run_check lldb xcrun lldb --batch -o run -k 'thread backtrace all' -- /tmp/yee-layout
+          fi
+          for marker in 'yee-layout: WebKit ready; starting profile tests' 'yee-layout: profiles passed; starting layout checks' 'PASS WKWebView keyboard gap and restore' 'PASS div-only navigation' 'PASS WebKit computed accent' 'PASS opaque light/dark menus' 'PASS 320/375/430 account layout'; do
+            grep -F "$marker" validation/layout.log >/dev/null || failed=1
+          done
+          grep -F '9 passed; 0 failed' validation/ios-reads.log || failed=1
+          grep -F '3 passed; 0 failed' validation/native-accounts.log || failed=1
+          ipa=src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
+          run_check verify python3 scripts/verify-yeeagent-ipa.py "$ipa"
+          run_check settings python3 -c 'import sys,zipfile,plistlib,re
+          z=zipfile.ZipFile(sys.argv[1])
+          p,=[n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Settings\.bundle/Root\.plist",n)]
+          t,=[v for v in plistlib.loads(z.read(p))["PreferenceSpecifiers"] if v.get("Key")=="native_ui_enabled"]
+          print(p,t)
+          assert t["DefaultValue"] is False and t["Type"]=="PSToggleSwitchSpecifier"' "$ipa"
+          run_check sha256 shasum -a 256 "$ipa"
+          exit "$failed"
+    artifacts:
+      - src-tauri/target/ios/*.ipa
+      - validation/*
