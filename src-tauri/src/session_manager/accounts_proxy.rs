@@ -362,6 +362,9 @@ impl SessionManager {
         return Err(err);
       }
       self.mark_store_dirty();
+      // Quiet inserts do not go through switch_account_internal or return a snapshot.
+      #[cfg(target_os = "ios")]
+      if !switch_and_sync { locked.invalidate_native_accounts(); }
       locked.selected_provider_id = provider_id.clone();
       let dir = locked.app_data_dir.join("profiles").join(&uuid);
       (AccountKey { provider_id, uuid }, dir)
@@ -407,6 +410,8 @@ impl SessionManager {
             .accounts
             .retain(|a| !(a.provider_id == created_key.provider_id && a.uuid == created_key.uuid));
           locked.persist_or_notify(MessageWrites::Unchanged);
+          #[cfg(target_os = "ios")]
+          locked.invalidate_native_accounts();
           return Err(err);
         }
       };
@@ -458,7 +463,7 @@ impl SessionManager {
 
       if switch_and_sync {
         self.schedule_auth_cloud_push(app);
-        let _ = self.switch_account_internal(app, created_key.clone(), false).await?;
+        self.switch_created_account(app, &created_key).await?;
         let snap = {
           let mut locked = self.inner.lock().await;
           locked.notice = Some("已通过 Cookie 添加一个账号".to_string());
@@ -482,11 +487,21 @@ impl SessionManager {
         .unwrap_or_else(|| "待登录账号".to_string())
     };
     if switch_and_sync {
-      let snap = self.switch_account_internal(app, created_key.clone(), false).await?;
+      let snap = self.switch_created_account(app, &created_key).await?;
       Ok((Some(snap), created_key, resolved_alias, needs_singbox_sync))
     } else {
       Ok((None, created_key, resolved_alias, needs_singbox_sync))
     }
+  }
+
+  async fn switch_created_account(
+    self: &Arc<Self>, app: &AppHandle, key: &AccountKey,
+  ) -> Result<ManagerSnapshot, String> {
+    let result = self.switch_account_internal(app, key.clone(), false).await;
+    // Insertion is already durable even if switching fails before a snapshot.
+    #[cfg(target_os = "ios")]
+    if result.is_err() { self.inner.lock().await.invalidate_native_accounts(); }
+    result
   }
 
   #[cfg(desktop)]

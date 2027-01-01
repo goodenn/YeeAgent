@@ -1959,7 +1959,11 @@ impl SessionManager {
 
     for (key, profile_dir, creds) in pending_dot_writes {
       #[cfg(target_os = "ios")]
-      self.validate_ios_profile_key(&key).await?;
+      if let Err(error) = self.validate_ios_profile_key(&key).await {
+        // The imported account metadata was saved before processing credentials.
+        self.inner.lock().await.invalidate_native_accounts();
+        return Err(error);
+      }
       match crate::protocol_dot::save_oauth_credentials(&profile_dir, &creds) {
         Ok(_) => {
           cookie_ok_keys.insert(key.clone());

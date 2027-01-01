@@ -630,7 +630,7 @@ async fn discover_muse_sub_action_id(
   for path in script_paths {
     if let Ok(resp) = client
       .get(format!("{MUSE_ORIGIN}{path}"))
-      .headers(muse_headers(cookie_header, &path))
+      .headers(muse_headers(cookie_header, path))
       .send()
       .await
     {

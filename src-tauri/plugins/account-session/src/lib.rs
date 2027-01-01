@@ -10,6 +10,9 @@ use tauri::{
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_account_session);
 
+#[cfg(target_os = "ios")]
+pub mod native_accounts;
+
 #[cfg(mobile)]
 pub struct MobileSessionBridge<R: Runtime>(pub PluginHandle<R>);
 
@@ -161,7 +164,14 @@ pub struct AndroidInstallApkResponse {
 
 #[cfg(mobile)]
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
-  Builder::new("account-session")
+  let builder = Builder::<R>::new("account-session");
+  // No WebView commands: prevent JS fallback to iOS selectors even if ACLs change.
+  #[cfg(target_os = "ios")]
+  let builder = builder.invoke_handler(|invoke| {
+    invoke.resolver.reject("unauthorized");
+    true
+  });
+  builder
     .setup(|app, api| {
       #[cfg(target_os = "android")]
       let handle =

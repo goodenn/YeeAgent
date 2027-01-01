@@ -4657,6 +4657,14 @@ pub fn run() {
 
       let app_for_boot = app.handle().clone();
       let mgr_for_boot = Arc::clone(&session_mgr);
+      #[cfg(target_os = "ios")]
+      {
+        let app = app.handle().clone();
+        let mgr = Arc::clone(&session_mgr);
+        tauri::async_runtime::spawn(async move {
+          mgr.install_native_accounts(app).await;
+        });
+      }
       #[cfg(desktop)]
       if matches!(
         std::env::var("MAAM_PROTOCOL_SMOKE_TEST").as_deref(),

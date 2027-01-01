@@ -4602,6 +4602,7 @@ impl SessionManager {
       MobileSessionEvent::AppForegrounded {} => {
         #[cfg(target_os = "ios")]
         {
+          self.native_install_retry.notify_one();
           let mgr_fg = Arc::clone(self);
           let app_fg = app.clone();
           tauri::async_runtime::spawn(async move {

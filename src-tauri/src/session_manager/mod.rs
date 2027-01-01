@@ -97,6 +97,8 @@ pub(crate) use direct_chat::ResolvedBrainTarget;
 mod group_chat;
 mod group_execution;
 mod media_cache;
+#[cfg(target_os = "ios")]
+mod native_accounts;
 mod notes_desktop_tools;
 mod webview_lifecycle;
 
@@ -473,26 +475,37 @@ impl InnerState {
     cache.clear();
   }
 
+  fn save_changes(&mut self, changes: MessageWrites<'_>) -> Result<(), String> {
+    let result = self.storage.save(&mut self.store, changes);
+    #[cfg(target_os = "ios")]
+    self.record_native_write(result.is_err());
+    result
+  }
+
   pub(crate) fn persist(&mut self) -> Result<(), String> {
-    self.storage.save(&mut self.store, MessageWrites::All)
+    self.save_changes(MessageWrites::All)
   }
 
   pub(crate) fn persist_metadata(&mut self) -> Result<(), String> {
-    self.storage.save(&mut self.store, MessageWrites::Unchanged)
+    self.save_changes(MessageWrites::Unchanged)
   }
 
   fn persist_message(&mut self, id: &str) -> Result<(), String> {
-    self.storage.save(&mut self.store, MessageWrites::Only(id))
+    self.save_changes(MessageWrites::Only(id))
   }
 
   fn persist_or_notify(&mut self, changes: MessageWrites<'_>) {
-    if let Err(error) = self.storage.save(&mut self.store, changes) {
+    if let Err(error) = self.save_changes(changes) {
       self.notice = Some(error);
     }
   }
 }
 
 pub(crate) struct InnerState {
+  #[cfg(target_os = "ios")]
+  native_account_changes: tokio::sync::watch::Sender<u64>,
+  #[cfg(target_os = "ios")]
+  native_write_failed: bool,
   storage: AccountStorage,
   pub(crate) app_data_dir: PathBuf,
   pub(crate) store: AccountsStoreFile,
@@ -1156,6 +1169,8 @@ struct RemoteToolExecResult {
 }
 
 pub struct SessionManager {
+  #[cfg(target_os = "ios")]
+  native_install_retry: tokio::sync::Notify,
   current_seq: Arc<AtomicU64>,
   active_view_id: Arc<AtomicU64>,
   #[cfg(desktop)]
@@ -1317,8 +1332,12 @@ impl SessionManager {
         }
       }
     }
+    #[cfg(target_os = "ios")]
+    let mut native_write_failed = false;
     if startup_store_dirty && loaded.storage.error().is_none() {
       if let Err(error) = loaded.storage.save(&mut loaded.store, MessageWrites::Unchanged) {
+        #[cfg(target_os = "ios")]
+        { native_write_failed = true; }
         loaded.startup_notice = Some(error);
       }
     }
@@ -1351,6 +1370,8 @@ impl SessionManager {
     crate::welfare::set_ui_language(initial_english);
 
     Self {
+      #[cfg(target_os = "ios")]
+      native_install_retry: tokio::sync::Notify::new(),
       current_seq: Arc::new(AtomicU64::new(1)),
       active_view_id: Arc::new(AtomicU64::new(0)),
       #[cfg(desktop)]
@@ -1413,6 +1434,10 @@ impl SessionManager {
       group_stop_notifiers: std::sync::Mutex::new(HashMap::new()),
       in_flight_protocol_muse: std::sync::Mutex::new(HashMap::new()),
       inner: Mutex::new(InnerState {
+        #[cfg(target_os = "ios")]
+        native_account_changes: tokio::sync::watch::channel(1).0,
+        #[cfg(target_os = "ios")]
+        native_write_failed,
         storage: loaded.storage,
         app_data_dir,
         store: loaded.store,
@@ -2830,6 +2855,11 @@ impl SessionManager {
   }
 
   pub(crate) fn snapshot_from_locked(locked: &InnerState) -> ManagerSnapshot {
+    // Invalidate under the same lock even for changes returned directly to a command
+    // (e.g. reorder_accounts). No snapshot data or WebView listener crosses this edge.
+    #[cfg(target_os = "ios")]
+    locked.invalidate_native_accounts();
+
     let (active_account, switching_account) = match &locked.active_slot {
       Some(slot) if slot.committed => (Some(slot.account_key.clone()), None),
       Some(slot) => (None, Some(slot.account_key.clone())),

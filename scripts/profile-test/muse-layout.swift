@@ -4,13 +4,10 @@ import WebKit
 @main
 struct MuseLayoutTest {
   @MainActor static func main() async throws {
-    setbuf(stdout, nil)
     _ = NSApplication.shared
-    print("Starting isolated WebKit store checks")
     try await MuseStoreTests.run()
     let frame = NSRect(x: 0, y: 0, width: 430, height: 827)
     let host = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    host.isReleasedWhenClosed = false
     let web = WKWebView(frame: frame)
     host.contentView = web
     host.orderFrontRegardless()
@@ -156,11 +153,6 @@ struct MuseLayoutTest {
     let accountOK = try await web.evaluateJavaScript(verify)
     guard accountOK as? Bool == true else { fatalError("Account list overlap") }
     print("PASS 320/375/430 account layout")
-    web.stopLoading()
     host.orderOut(nil)
-    host.contentView = nil
-    host.close()
-    try await Task.sleep(nanoseconds: 200_000_000)
-    print("WebKit test window closed")
   }
 }

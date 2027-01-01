@@ -327,6 +327,18 @@ func initPlugin() -> Plugin {
 }
 
 public class AccountSessionPlugin: Plugin {
+  private struct NativeInstall: Decodable {
+    let version: Int
+    let capability: String
+    let channel: Channel
+  }
+
+  private struct NativeDelivery: Decodable {
+    let capability: String
+    let frame: NativeAccountBridge.Frame
+  }
+
+  let nativeAccounts = NativeAccountBridge()
   private weak var hostWebView: WKWebView?
   private weak var hostWebViewSuperview: UIView?
   private var hostWebViewConstraints: [NSLayoutConstraint] = []
@@ -405,6 +417,8 @@ public class AccountSessionPlugin: Plugin {
   }
 
   deinit {
+    let accounts = nativeAccounts
+    Task { @MainActor in accounts.close() }
     for observer in keyboardObservers { NotificationCenter.default.removeObserver(observer) }
     if let observer = orientationObserver {
       NotificationCenter.default.removeObserver(observer)
@@ -635,6 +649,34 @@ public class AccountSessionPlugin: Plugin {
 
   @objc public func setUiTheme(_ invoke: Invoke) {
     invoke.resolve([:])
+  }
+
+  @objc public func installNativeAccounts(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(NativeInstall.self), args.version == 1,
+          UUID(uuidString: args.capability) != nil else { invoke.reject("unauthorized"); return }
+    Task { @MainActor in
+      let accepted = self.nativeAccounts.install(capability: args.capability) { kind, id, generation in
+        args.channel.send(.dictionary([
+          "version": 1, "capability": args.capability, "kind": kind.rawValue,
+          "requestId": id, "generation": generation,
+        ]))
+      }
+      if accepted { invoke.resolve() } else { invoke.reject("unauthorized") }
+    }
+  }
+
+  @objc public func deliverNativeAccounts(_ invoke: Invoke) {
+    guard let delivery = try? invoke.parseArgs(NativeDelivery.self) else {
+      invoke.reject("invalidData")
+      return
+    }
+    Task { @MainActor in
+      guard self.nativeAccounts.receive(delivery.frame, capability: delivery.capability) else {
+        invoke.reject("unauthorized")
+        return
+      }
+      invoke.resolve()
+    }
   }
 
   @objc public func subscribeEvents(_ invoke: Invoke) {
