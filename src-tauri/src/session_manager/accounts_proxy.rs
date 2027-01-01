@@ -4028,6 +4028,7 @@ impl SessionManager {
     for pdir in &all_profile_dirs {
       Self::clear_deferred_windows_cookies(pdir);
     }
+    #[cfg(not(target_os = "ios"))]
     for pdir in &dot_profile_dirs {
       crate::protocol_dot::clear_oauth_credentials(pdir);
     }
@@ -4192,6 +4193,7 @@ impl SessionManager {
     };
 
     Self::clear_deferred_windows_cookies(&profile_dir_for_dot);
+    #[cfg(not(target_os = "ios"))]
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&profile_dir_for_dot);
     }

@@ -19,6 +19,25 @@ struct SafetyTests {
     precondition(!ProfileSafety.matches(uuid: a, sequence: 1, view: 2, currentUuid: b, currentSequence: 1, currentView: 2))
     precondition(!ProfileSafety.matches(uuid: a, sequence: 1, view: 2, currentUuid: a, currentSequence: 2, currentView: 2))
     precondition(!ProfileSafety.matches(uuid: a, sequence: 1, view: 2, currentUuid: a, currentSequence: 1, currentView: 3))
-    print("PASS: 15 profile security policy checks (no live account)")
+    func route(_ raw: String, allowed: Bool = false, connector: String? = nil, start: Bool = false) -> MuseNavigation.Route {
+      MuseNavigation.route(URL(string: raw)!, allowed: allowed, googleAuth: false,
+                           connectorHost: connector, startConnector: start)
+    }
+    precondition(route("https://muse.ai/", allowed: true) == .account)
+    precondition(route("https://l.meta.ai/r", allowed: true) == .browser)
+    precondition(route("https://article.example/read") == .browser)
+    precondition(route("https://docs.github.com/articles/oauth-apps") == .browser)
+    precondition(route("https://example.org/oauth2/authorize") == .reject)
+    precondition(route("https://github.com/login/oauth", start: true) == .connector)
+    precondition(route("https://github.com/login", connector: "github.com") == .connector)
+    precondition(route("https://other.example/", connector: "github.com") == .reject)
+    for link in ["http://example.org/", "https://name@example.org/", "https://example.org/callback",
+                 "https://example.org/?code=value", "https://example.org/#access_token=value",
+                 "https://example.org/?X-Amz-Signature=value", "https://example.org:444/"] {
+      precondition(route(link) == .reject)
+    }
+    precondition(!MuseNavigation.isContent(URL(string: "about:blank")))
+    precondition(MuseNavigation.isContent(URL(string: "https://muse.ai/")))
+    print("PASS profile and Muse navigation policy (no live account)")
   }
 }

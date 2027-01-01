@@ -3203,10 +3203,11 @@ impl SessionManager {
       };
       (proxy, locked.app_data_dir.join("profiles").join(&key.uuid))
     };
-    let cookie_header = self
-      .read_protocol_cookie_header_for_key(app, key)
-      .await
-      .unwrap_or_default();
+    let cookie_header = match self.read_protocol_cookie_header_for_key(app, key).await {
+      Ok(header) => header,
+      Err(_) if cfg!(target_os = "ios") => return false,
+      Err(_) => String::new(),
+    };
     let allow_dot_oauth =
       key.provider_id.is_dot() && crate::protocol_dot::has_oauth_credentials(&profile_dir);
     if cookie_header.trim().is_empty()
@@ -3360,6 +3361,7 @@ impl SessionManager {
       } else {
         AuthState::LoggedOut
       };
+      locked.store.accounts[idx].auth_updated_at_ms = now_ms();
       locked.store.accounts[idx].account_email = None;
       locked.store.accounts[idx].quota_detail = None;
       locked.store.accounts[idx].quota_text = None;
@@ -3406,6 +3408,7 @@ impl SessionManager {
     };
 
     Self::clear_deferred_windows_cookies(&dot_profile_dir);
+    #[cfg(not(target_os = "ios"))]
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&dot_profile_dir);
     }
@@ -3429,6 +3432,8 @@ impl SessionManager {
         let snap = {
           let mut locked = self.inner.lock().await;
           locked.store.pending_cleanup.retain(|k| k != &key);
+          #[cfg(target_os = "ios")]
+          locked.paused_profiles.remove(&key);
           locked.persist_metadata()?;
           Self::snapshot_from_locked(&locked)
         };
@@ -3870,10 +3875,11 @@ impl SessionManager {
 
           let outcome = if key.provider_id.is_dot() {
             let dot_profile_dir = app_data_dir.join("profiles").join(&key.uuid);
-            let cookie_header = self
-              .read_protocol_cookie_header_for_key(app, key)
-              .await
-              .unwrap_or_default();
+            let cookie_header = match self.read_protocol_cookie_header_for_key(app, key).await {
+              Ok(header) => header,
+              Err(err) if cfg!(target_os = "ios") => { last_err = err; continue; }
+              Err(_) => String::new(),
+            };
             let has_auth = crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
               || crate::protocol_dot::has_dot_auth_cookie(&cookie_header);
             if !has_auth {

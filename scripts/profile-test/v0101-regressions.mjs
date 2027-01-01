@@ -41,13 +41,23 @@ assert.notEqual(fixture({composer:false,heading:'Rate limit examples'}).read().s
 assert.equal(fixture({composer:false,path:'/challenge',heading:'Verify you are human'}).read().securityPaused,true);
 assert.equal(fixture({composer:false,heading:'Security check',dialog:true}).read().securityPaused,true);
 for (const [path,status,payload,composer] of [
-  ['/api/auth/check',401,{},true], ['/api/auth/check',200,{ok:false},false],
+  ['/api/auth/check',401,{},true], ['/api/auth/check',200,{authenticated:false},false],
   ['/api/auth/check',200,{ok:true,authenticated:false},true], ['/api/client-version',200,{},false]
 ]) {
   const x=fixture({composer,responses:{[path]:[status,payload]}});
   await x.window.fetch(path);await tick();await tick();
   assert.equal(x.read().auth,false,path);
   if(path==='/api/auth/check') assert.equal(x.read().loggedOut,true);
+}
+for (const [status,body] of [[200,{ok:false}],[200,{error:'busy',authenticated:false}],[503,{ok:false}]]) {
+  const responses={'/api/auth/check':[200,{authenticated:true}]};
+  const x=fixture({responses});
+  await x.window.fetch('/api/auth/check');await tick();await tick();
+  assert.equal(x.read().auth,true);
+  responses['/api/auth/check']=[status,body];
+  await x.window.fetch('/api/auth/check');await tick();await tick();
+  assert.equal(x.read().auth,true);
+  assert.equal(x.read().loggedOut,false);
 }
 assert.equal(fixture({composer:true}).read().auth,false);
 assert.equal(fixture({path:'/auth/callback'}).read().loggedOut,false);

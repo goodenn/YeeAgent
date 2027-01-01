@@ -2769,7 +2769,11 @@ impl SessionManager {
         .ok_or_else(|| "找不到原任务账号".to_string())?;
       Self::resolve_account_effective_proxy(&locked.store, account)?
     };
-    let cookie = self.read_protocol_cookie_header_for_key(app, &base_key).await.unwrap_or_default();
+    let cookie = match self.read_protocol_cookie_header_for_key(app, &base_key).await {
+      Ok(header) => header,
+      Err(err) if cfg!(target_os = "ios") => return Err(err),
+      Err(_) => String::new(),
+    };
     let response = crate::protocol_dot::poll_room_dot_messages(
       &app_data_dir.join("profiles").join(&base_key.uuid), proxy.as_ref(), &cookie, receipt, true,
     ).await;

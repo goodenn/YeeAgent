@@ -1210,24 +1210,6 @@ export interface SyncImportSummary {
   restoredAppConfig?: boolean;
 }
 
-export interface SpecialThanksItem {
-  name: string;
-  avatarDataUrl?: string | null;
-  note?: string | null;
-}
-
-export interface SpecialThanksInfo {
-  title: string;
-  subtitle: string;
-  footerTip: string;
-  updatedAt?: string | null;
-  qq: SpecialThanksItem[];
-  wechat: SpecialThanksItem[];
-  alipay: SpecialThanksItem[];
-  binance: SpecialThanksItem[];
-  source: string;
-}
-
 export interface ImportSyncBundleResponse {
   snapshot: ManagerSnapshot;
   summary: SyncImportSummary;
@@ -1284,22 +1266,6 @@ export interface WebDavPushResult {
   accountCount: number;
   cookieAccountCount: number;
   sizeBytes: number;
-}
-
-export interface CommunityQrInfo {
-  title: string;
-  subtitle: string;
-  qrDataUrl: string | null;
-  wechatQrDataUrl: string | null;
-  qr2DataUrl?: string | null;
-  wechatQr2DataUrl?: string | null;
-  wechatId: string;
-  qqGroup2?: string;
-  telegramUrl: string;
-  groupTip: string;
-  githubUrl: string;
-  updatedAt: string | null;
-  source: string;
 }
 
 export interface DiagnosticPreview {

@@ -11100,89 +11100,6 @@ button.group-round-chip {
   text-overflow: ellipsis;
 }
 
-.community-modal-card {
-  text-align: center;
-  align-items: center;
-  max-width: 540px;
-}
-
-.community-qr-stage {
-  margin: 6px 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-}
-
-.community-qr-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 14px;
-}
-
-.community-qr-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-}
-
-.community-qr-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-sub);
-}
-
-.community-qr-frame {
-  padding: 8px;
-  border-radius: 10px;
-  background: #ffffff;
-  border: 1px solid var(--border);
-}
-
-.community-qr-img {
-  width: 150px;
-  height: 150px;
-  object-fit: contain;
-  display: block;
-}
-
-@media (max-width: 480px) {
-  .community-qr-img {
-    width: 128px;
-    height: 128px;
-  }
-}
-
-.sponsor-modal-card {
-  text-align: center;
-  align-items: center;
-  max-width: 640px;
-}
-
-.sponsor-qr-grid {
-  margin: 6px 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-  width: 100%;
-}
-
-.sponsor-qr-img {
-  width: 170px;
-  height: 220px;
-  object-fit: contain;
-  display: block;
-}
-
-@media (max-width: 480px) {
-  .sponsor-qr-img {
-    width: 140px;
-    height: 180px;
-  }
-}
-
 .community-qr-placeholder {
   width: 216px;
   height: 160px;
@@ -11196,26 +11113,6 @@ button.group-round-chip {
   padding: 12px;
   font-size: 12px;
   color: var(--text-sub);
-}
-
-.community-tip-box {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-sub);
-  background: var(--list-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 12px;
-  width: 100%;
-}
-
-.community-wechat-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 12.5px;
 }
 
 .wx-desktop .group-composer,
@@ -11316,10 +11213,6 @@ button.group-round-chip {
 
 .wx-desktop > .inline-modal .dashboard-modal-card {
   width: min(860px, calc(100vw - 48px));
-}
-
-.wx-desktop > .inline-modal .sponsor-modal-card {
-  width: min(640px, calc(100vw - 48px));
 }
 
 .wx-desktop > .inline-modal .note-editor-card {
@@ -16895,168 +16788,10 @@ body.wx-split-dragging {
   }
 }
 
-.lg-topbar-chip.thanks-chip {
-  color: #db2777;
-  background: color-mix(in srgb, #ec4899 10%, var(--lg-item-bg));
-  border-color: color-mix(in srgb, #ec4899 24%, transparent);
-}
-
-.lg-topbar-chip.thanks-chip:hover,
-.lg-topbar-chip.thanks-chip.active {
-  color: #be185d;
-  background: color-mix(in srgb, #ec4899 18%, transparent);
-  border-color: color-mix(in srgb, #ec4899 40%, transparent);
-}
-
-:root[data-theme="dark"] .lg-topbar-chip.thanks-chip {
-  color: #f472b6;
-}
-
-.thanks-modal-card {
-  width: min(640px, calc(100vw - 32px));
-}
-
-.thanks-sections-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: 52vh;
-  overflow-y: auto;
-  padding-right: 2px;
-  margin-bottom: 10px;
-}
-
-.thanks-section {
-  border: 1px solid var(--wx-border, var(--border));
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: var(--lg-item-bg, rgba(127, 127, 127, 0.04));
-}
-
-.thanks-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.thanks-cat-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 999px;
-}
-
-.thanks-cat-badge.wechat {
-  background: rgba(7, 193, 96, 0.14);
-  color: #059669;
-}
-
-.thanks-cat-badge.qq {
-  background: rgba(18, 183, 245, 0.15);
-  color: #0284c7;
-}
-
-.thanks-cat-badge.alipay {
-  background: rgba(22, 119, 255, 0.14);
-  color: #1677ff;
-}
-
-.thanks-cat-badge.binance {
-  background: rgba(240, 185, 11, 0.16);
-  color: #b45309;
-}
-
-:root[data-theme="dark"] .thanks-cat-badge.wechat {
-  color: #34d399;
-}
-
-:root[data-theme="dark"] .thanks-cat-badge.qq {
-  color: #38bdf8;
-}
-
-:root[data-theme="dark"] .thanks-cat-badge.alipay {
-  color: #60a5fa;
-}
-
-:root[data-theme="dark"] .thanks-cat-badge.binance {
-  color: #fbbf24;
-}
-
-.thanks-cat-count {
-  font-size: 11px;
-  color: var(--wx-text-sub, var(--text-sub));
-}
-
-.thanks-empty {
+.sponsor-empty {
   font-size: 12px;
   color: var(--wx-text-sub, var(--text-sub));
   padding: 8px 2px;
-}
-
-.thanks-avatar-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
-  gap: 10px 8px;
-}
-
-.thanks-avatar-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.thanks-avatar-circle {
-  width: 46px;
-  height: 46px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
-  font-weight: 700;
-  color: #ffffff;
-  overflow: hidden;
-  border: 2px solid var(--glass-border, rgba(255, 255, 255, 0.35));
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
-}
-
-.thanks-avatar-circle.wechat {
-  background: linear-gradient(135deg, #07c160, #059669);
-}
-
-.thanks-avatar-circle.qq {
-  background: linear-gradient(135deg, #12b7f5, #2563eb);
-}
-
-.thanks-avatar-circle.alipay {
-  background: linear-gradient(135deg, #1677ff, #0958d9);
-}
-
-.thanks-avatar-circle.binance {
-  background: linear-gradient(135deg, #f0b90b, #d97706);
-}
-
-.thanks-avatar-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.thanks-avatar-name {
-  width: 100%;
-  font-size: 11px;
-  color: var(--wx-text, var(--text-main));
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .diag-preview-box {
@@ -21695,4 +21430,78 @@ html[data-theme="dark"] .pool-warn-hint {
 :root[data-platform="ios"] .wx-mobile .yee-chat-tools {
   top:calc(100% + 5px);z-index:10;max-height:calc(var(--ios-vv-height,100dvh) - 120px);
   overflow-y:auto;overscroll-behavior:contain;
+}
+
+/* iOS account list. A closed conversation is not a selected desktop pane.
+   Keep selection, pinning and drag/drop independent of transient :hover. */
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid] {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  isolation: isolate;
+  background-clip: padding-box;
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid]:not(.mob-dragging):not(.drag-over-top):not(.drag-over-bottom) {
+  box-shadow: none;
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid]:not(.is-selected):not(:active):not(.switching):not(.pinned) {
+  background-color: var(--yee-surface);
+  border-color: var(--yee-line);
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid].is-selected {
+  background-color: var(--wx-mob-active);
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid] .wx-chat-avatar {
+  flex: 0 0 44px;
+  align-self: center;
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid] .wx-avatar-img {
+  display: block;
+  border-radius: inherit;
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid] .wx-chat-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: auto;
+  gap: 4px;
+  line-height: 1.35;
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid] :is(.wx-chat-top, .wx-chat-sub) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+:root[data-platform="ios"] .wx-mobile .wx-mob-chat-row[data-switch-uuid] .wx-chat-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.wx-mobile .yee-account-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  min-width: 0;
+  line-height: 1.3;
+}
+.wx-mobile .yee-account-meta > :is(.wx-brand-tag, .wx-group-pill, .wx-video-cooldown-pill) {
+  min-width: 0;
+  max-width: min(100%, 10em);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.wx-mobile .yee-account-meta .wx-quota-strip {
+  flex: 1 1 132px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.wx-mobile .yee-account-meta .wx-quota-text,
+.wx-mobile .yee-account-meta .wx-quota-reset {
+  min-width: 0;
+  max-width: 100%;
 }

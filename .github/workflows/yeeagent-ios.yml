@@ -2,7 +2,7 @@ name: YeeAgent iOS (Community)
 on:
   workflow_dispatch:
   push:
-    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113']
+    branches: ['yeeagent/ios-community', 'yeeagent-ios', 'yeeagent-ios-0111', 'yeeagent-ios-0113', 'yeeagent-ios-0115']
     paths-ignore: ['**.md']
 permissions:
   contents: read
@@ -53,8 +53,10 @@ jobs:
           swiftc -parse src-tauri/plugins/account-session/ios/Sources/*.swift
           node scripts/test-ios-direct.mjs
           node scripts/profile-test/muse-identity-tests.mjs
+          node scripts/profile-test/ios-014.mjs
           node scripts/profile-test/v0101-regressions.mjs
-          swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
+          node scripts/profile-test/ios-015.mjs
+          swiftc src-tauri/plugins/account-session/ios/Sources/ProfileSafety.swift src-tauri/plugins/account-session/ios/Sources/MuseNavigation.swift scripts/profile-test/safety-tests.swift -o /tmp/yeeagent-safety-tests
           /tmp/yeeagent-safety-tests
           python3 scripts/profile-test/server.py > /tmp/yeeagent-profile-test.log 2>&1 &
           server=$!
@@ -89,7 +91,7 @@ jobs:
         run: |
           node scripts/test-ios-direct.mjs
           python3 scripts/profile-test/ios-reads.py
-          swiftc -parse-as-library -target arm64-apple-macos14.0 scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit
+          swiftc -parse-as-library -target arm64-apple-macos14.0 src-tauri/plugins/account-session/ios/Sources/ProfileStorePurge.swift src-tauri/plugins/account-session/ios/Sources/ProfileCookieStore.swift scripts/profile-test/muse-store.swift scripts/profile-test/muse-layout.swift -o /tmp/yee-layout -framework AppKit -framework WebKit
           /tmp/yee-layout
       - name: Check archive and produce hash
         run: |
@@ -98,7 +100,7 @@ jobs:
           shasum -a 256 YeeAgent-ios-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: YeeAgent-0.10.13-ios-unsigned
+          name: YeeAgent-0.10.15-ios-unsigned
           path: |
             src-tauri/target/ios/YeeAgent-ios-unsigned.ipa
             src-tauri/target/ios/SHA256SUMS.txt

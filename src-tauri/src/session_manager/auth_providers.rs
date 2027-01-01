@@ -2703,6 +2703,8 @@ impl SessionManager {
       )
     };
 
+    #[cfg(target_os = "ios")]
+    self.validate_ios_profile_key(&key).await?;
     crate::protocol_dot::save_oauth_credentials(&profile_dir, &creds)?;
     let sess = creds.to_session_info();
     let (dot_avatar, dot_quota) = tokio::join!(
@@ -2714,6 +2716,14 @@ impl SessionManager {
       crate::protocol_dot::fetch_dot_quota(proxy_url.as_ref(), &sess),
     );
     let resolved_id = sess.email.or(sess.display_name);
+    #[cfg(target_os = "ios")]
+    {
+      self.validate_ios_profile_key(&key).await?;
+      if !crate::protocol_dot::try_load_oauth_credentials(&profile_dir)?
+        .is_some_and(|current| current.access_token == creds.access_token) {
+        return Err("Dot 账号已切换或退出，未应用旧授权结果".into());
+      }
+    }
 
     {
       let mut locked = self.inner.lock().await;
@@ -2966,8 +2976,8 @@ impl SessionManager {
           Ok(creds) => {
             let html = Self::format_dot_oauth_callback_html(
               true,
-              "授权成功，可关闭此标签页",
-              "已完成 ChatGPT Dot 凭据同步，请返回「叠号」继续对话。",
+              "已收到授权回调",
+              "请返回 YeeAgent 查看账号是否已保存。",
             );
             let resp = format!(
               "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2983,14 +2993,24 @@ impl SessionManager {
               }
               *guard = None;
             }
-            let _ = mgr_task
+            if let Err(err) = mgr_task
               .apply_dot_oauth_credentials(
                 &app_task,
                 &uuid_task,
                 creds,
                 "ChatGPT Dot 授权登录成功",
               )
-              .await;
+              .await {
+                let mut locked = mgr_task.inner.lock().await;
+                if locked.dot_oauth_authorize_url.as_ref() == Some(&sheet_url) {
+                  locked.dot_browser_waiting_uuid = None;
+                  locked.dot_oauth_authorize_url = None;
+                  locked.notice = Some(err);
+                  let snap = Self::snapshot_from_locked(&locked);
+                  drop(locked);
+                  mgr_task.emit_snapshot(&app_task, &snap);
+                }
+              }
             break;
           }
           Err(err) => {
@@ -3103,6 +3123,7 @@ impl SessionManager {
     let parsed = crate::protocol_dot::parse_manual_callback_input(raw_input)?;
     let creds = match parsed {
       crate::protocol_dot::DotManualCallbackInput::AccessToken(token) => {
+        self.cancel_pending_dot_oauth_for_uuid(&uuid);
         crate::protocol_dot::credentials_from_tokens(token, None, None, None)
       }
       crate::protocol_dot::DotManualCallbackInput::AuthCode { code, state } => {
@@ -3119,16 +3140,21 @@ impl SessionManager {
             return Err("回调链接中的 state 与当前授权会话不匹配，请使用本次打开的链接".to_string());
           }
         }
-        crate::protocol_dot::exchange_oauth_code(
+        let creds = crate::protocol_dot::exchange_oauth_code(
           proxy_url.as_ref(),
           &code,
           &pending.1,
           &pending.2,
         )
-        .await?
+        .await?;
+        let mut guard = self.dot_oauth_pending.lock().unwrap();
+        if !guard.as_ref().is_some_and(|p| p.uuid == uuid && p.state == pending.0) {
+          return Err("本次授权已取消或更换，未写入登录资料".into());
+        }
+        if let Some(tx) = guard.take().and_then(|p| p.cancel_tx) { let _ = tx.send(()); }
+        creds
       }
     };
-    self.cancel_pending_dot_oauth_for_uuid(&uuid);
     self
       .apply_dot_oauth_credentials(app, &uuid, creds, "已导入 ChatGPT Dot 授权凭据")
       .await

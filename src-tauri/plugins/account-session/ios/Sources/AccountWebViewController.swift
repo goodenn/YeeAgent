@@ -619,6 +619,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var detectedDisplayAlias: String?
   private var loginHint: (email: String, time: TimeInterval)?
   private var profileHint: String?
+  private var museViewport: CGSize?
   private static let museKeyboardScript = #"""
 (() => {
   if (location.protocol !== 'https:' || !['www.muse.ai','muse.ai'].includes(location.hostname)) return;
@@ -626,7 +627,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   if (!vv) return;
   let nativeHeight = 0, raf = 0, timer = 0, original = [];
   function restore() {
-    for (const [el, prop, value, priority] of original) {
+    for (const [el, prop, value, priority] of original.reverse()) {
       if (value) el.style.setProperty(prop,value,priority);
       else el.style.removeProperty(prop);
     }
@@ -640,8 +641,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   const actions='button,a,[role="tab"],[role="button"],input[type="file"],[tabindex="0"],svg';
   let previous = null, observing = null;
   const resize = new ResizeObserver(update);
-  // Keep the page's DOM order and event handlers. Only move two independent
-  // rows when the bottom toolbar and chat editor are both unambiguous.
+  // Optional reordering while the keyboard is CLOSED. The typing path below
+  // is independent of both this heuristic and the number of navigation tabs.
   function findTabs(width,bottom) {
     for (const item of document.querySelectorAll('nav,[role=navigation],[role=tablist],button,[role=tab],[role=button],svg,img')) {
       const first=item.getBoundingClientRect();
@@ -694,119 +695,238 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
     }
   }
-  function sync() {
-    raf = 0;
-    restore();
-    const height = nativeHeight && Math.abs(vv.height-nativeHeight)<140 ? nativeHeight : Math.min(vv.height,nativeHeight || vv.height);
-    const bottom = vv.offsetTop + height;
-    const width = vv.width;
-    if (width>600 || height<210 || vv.scale>1.02) {
-      previous=null;resize.disconnect();observing=null;return;
+  const exclude='dialog,[aria-modal="true"],[role="dialog"],[role="search"],[type="search"],[type="password"],[type="email"],[autocomplete="one-time-code"]';
+  const parent = node => node.parentElement || node.getRootNode().host;
+  const box = el => el.getBoundingClientRect();
+  function editor(bottom, unit) {
+    let node=document.activeElement;
+    while(node?.shadowRoot?.activeElement) node=node.shadowRoot.activeElement;
+    if (!node || node===document.body || node===document.documentElement) {
+      // Send can temporarily replace the focused element. Never transfer the
+      // keyboard adjustment to a different form just because it has focus.
+      if (previous?.isConnected) return previous;
+      if (!nativeHeight) return null;
+      const candidates=Array.from(document.querySelectorAll(fields)).filter(el=>{
+        const r=box(el);
+        return r.width>0 && r.height>0 && r.bottom>=bottom-180*unit &&
+          !el.closest(exclude) && !el.closest('form')?.querySelector('input[type=password]');
+      });
+      return candidates.length===1 ? candidates[0] : null;
     }
-    if (!nativeHeight && innerHeight - vv.height < 100) {
-      restingLayout(width,bottom);
-      previous=null;resize.disconnect();observing=null;return;
-    }
-    // A send may replace the editor before the keyboard starts dismissing.
-    let e=document.activeElement;
-    if (e===document.body && previous?.isConnected && nativeHeight) e=previous;
-    if (!e?.matches(fields)) e=e?.closest(fields) || window.getSelection()?.anchorNode?.parentElement?.closest(fields);
-    if (!e?.matches(fields) ||
-        e.closest('dialog,[role="dialog"],[role="search"],[aria-modal="true"]')) return;
-    const field=e.getBoundingClientRect();
-    if (field.width<60 || field.height<10) return;
-    let dock,rect;
-    for (let node=e.parentElement;node && node!==document.body;node=node.parentElement) {
-      const r=node.getBoundingClientRect();
-      if (r.width<width*.72 || r.height<32 || r.height>Math.min(220,height*.6) ||
-          r.top<vv.offsetTop+height*.20 || r.bottom-field.bottom>48) continue;
-      // Some toolbars are plain divs with nested icons instead of buttons.
-      let left=false,right=false;
-      for(const action of node.querySelectorAll(actions)) {
-        const a=action.getBoundingClientRect();
-        if (!a.width || !a.height || a.bottom<r.top || a.top>r.bottom || e.contains(action)) continue;
-        left ||= a.left+a.width/2<r.left+r.width*.26;
-        right ||= a.left+a.width/2>r.right-r.width*.26;
+    if (node.closest(exclude) || node.closest('form')?.querySelector('input[type=password]')) return null;
+    if (node.matches(fields) || node.isContentEditable) return node;
+    return node.closest(fields) || node.querySelector(fields) ||
+      (previous?.isConnected && observing?.contains(node) ? previous : null);
+  }
+
+  // Follow the focused row, even for a Lexical editor, div-only controls
+  // or a single fixed footer shared by the editor and the navigation strip.
+  // Do not count icons, inspect text, reparent nodes or emulate user input.
+  function rowFor(field,width,bottom,unit) {
+    let f=box(field);
+    let wrapper=null, band=null;
+    for(let el=field;el && el!==document.body && el!==document.documentElement;el=parent(el)) {
+      const r=box(el);
+      if (!r.height || !r.width) continue;
+      if (el.matches(exclude)) return null;
+      if ((!f.height || !f.width) && r.height>=12*unit) f=r;
+      if (r.width < width*.68) continue;
+      if (r.height > Math.max(255*unit,f.height+144*unit)) break;
+      if (r.height>=32*unit && r.height<=Math.max(100*unit,f.height+55*unit) &&
+          r.bottom-f.bottom<=36*unit && r.bottom>=f.bottom-2*unit) {
+        if (!wrapper || (r.width>box(wrapper).width+width*.07 && r.height<=box(wrapper).height+36*unit)) wrapper=el;
       }
-      if (left && right) {dock=node;rect=r;break}
-      if (!dock && r.width>width*.8 && r.height>=40 && r.bottom>=bottom-205 &&
-          (left || right || /消息|message/i.test(e.getAttribute('placeholder')||e.getAttribute('aria-label')||''))) {
-        dock=node;rect=r;
+      if (!band && r.height>=38*unit) band=el;
+    }
+    const row=wrapper || band;
+    if (!f.height || f.height>Math.max(220*unit,(bottom-vv.offsetTop)*.72)) return null;
+    if (!row || row===field) {
+      const split=splitRow(field,f,width,bottom,unit);
+      if (split || !row) return split;
+    }
+    const r=box(row);
+    // A shared footer can include 80–110 points of navigation and safe area.
+    const edge=wrapper ? r.bottom : Math.min(r.bottom, f.bottom+Math.max(0,(58*unit-f.height)/2));
+    if (edge<bottom-210*unit || f.bottom<vv.offsetTop+45*unit ||
+        edge>bottom+Math.max(520*unit,innerHeight*.72)) return null;
+    return {row,edge};
+  }
+
+  // Some responsive layouts put the field and both controls in separate
+  // grid cells under a full-height page. Find peers on the same horizontal
+  // line, using hit locations rather than selectors or generated class names.
+  function splitRow(field,f,width,bottom,unit) {
+    if (f.width<width*.3 || f.bottom<bottom-190*unit || f.bottom>bottom+40*unit ||
+        f.top<vv.offsetTop+36*unit || f.width>=width*.93) return null;
+    // Multiline composers commonly bottom-align the two side buttons rather
+    // than centering them on the entire field. Preserve their original offsets.
+    const center=f.top+f.height/2;
+    const controlY=f.height>64*unit ? f.bottom-22*unit : center;
+    const seen=new Set([field]);
+    for (const x of [vv.offsetLeft+width*.09, vv.offsetLeft+width*.91]) {
+      let peer;
+      for (const y of controlY===center ? [center] : [controlY,center]) {
+        for (const el of document.elementsFromPoint(x,y)) {
+          if (el===document.body || el===document.documentElement || el.closest(exclude) || field.contains(el)) continue;
+          const r=box(el);
+          if (r.height>=14*unit && r.height<=Math.max(86*unit,f.height+48*unit) &&
+              r.width>10*unit && r.width<width*.3 && Math.abs(r.top+r.height/2-y)<22*unit) peer=el;
+        }
+        if (peer) {seen.add(peer);break}
       }
     }
-    const toolbar=findTabs(width,bottom);
-    if (!dock && toolbar && field.bottom>=bottom-205) {
-      for (let node=e.parentElement;node && node!==document.body;node=node.parentElement) {
-        const r=node.getBoundingClientRect();
-        if(node.contains(toolbar) || r.height>190) break;
-        if(r.width>=width*.76 && r.height>=34) {dock=node;rect=r;break}
-      }
-    }
-    if (!dock) return;
-    previous=e;
-    if (observing!==dock) {resize.disconnect();resize.observe(dock);observing=dock}
-    const gap=bottom-rect.bottom;
-    if(toolbar && !toolbar.contains(dock) && !dock.contains(toolbar)) {
-      set(toolbar,'visibility','hidden');set(toolbar,'pointer-events','none');
-    }
-    if (Math.abs(gap-7)<3 || gap < -440 || gap>Math.min(230,height*.6)) return;
-    // Hit-test the full tab strip including bars higher than the end of the editor.
-    const tabs=new Set();
-    for (const dy of [6,22,44,68]) {
-      if (dy>=gap) break;
-      for (const x of [.08,.32,.65,.91]) {
-        let node=document.elementFromPoint(width*x,rect.bottom+dy);
-        while(node && node!==document.body && !node.contains(dock)) {
-          const r=node.getBoundingClientRect();
-          if (r.width>width*.76 && r.height<=180 && r.top>=rect.bottom-50 &&
-              !node.querySelector(fields) && (node.querySelectorAll('button,a,[role=tab],[role=button]').length>=3 ||
-              node.querySelectorAll('svg').length>=4)) {tabs.add(node);break}
-          node=node.parentElement;
+    const parts=Array.from(seen).filter(el=>![...seen].some(other=>el!==other && other.contains(el)));
+    const row=parts.find(el=>el.contains(field));
+    if (!row || parts.length<2) return null;
+    const edge=Math.max(center+29*unit,...parts.map(el=>box(el).bottom));
+    return {row,edge,peers:parts.filter(el=>el!==row)};
+  }
+
+  function coverTabs(row,edge,bottom,width,unit) {
+    // Find the independent strip occupying the space BELOW the composer.
+    // Hit testing is bounded by the gap, independent of the chat length.
+    const bars=new Set();
+    const first=Math.max(vv.offsetTop,Math.min(edge-12*unit,bottom-36*unit));
+    for(let y=bottom-6*unit; y>=first; y-=17*unit) {
+      for(const pct of [.09,.5,.91]) {
+        const left=vv.offsetLeft+width*pct;
+        for(let el of document.elementsFromPoint(left,y)) {
+          if (el===document.body || el===document.documentElement || el.contains(row) ||
+              row.contains(el) || el.closest(exclude)) continue;
+          const r=box(el);
+          if (r.width<width*.7 || r.height<18*unit || r.height>165*unit ||
+              r.top<edge-28*unit || r.bottom<edge-3*unit || el.querySelector(fields)) continue;
+          bars.add(el);
         }
       }
     }
-    for (const bar of tabs) {if(bar===toolbar)continue;set(bar,'visibility','hidden');set(bar,'pointer-events','none')}
-    // Move the closest wrapper that won't clip the editor. Leave the page's own transforms intact.
-    let mover=dock;
-    for(let el=dock.parentElement;el && el!==document.body;el=el.parentElement) {
-      const r=el.getBoundingClientRect();
-      if(r.bottom>=bottom-8 || getComputedStyle(el).overflowY==='visible') continue;
-      if(r.height>rect.height+64 || r.top<rect.top-42) {
-        if (el.scrollHeight<=el.clientHeight+2 && r.bottom>=rect.bottom-1) set(el,'overflow','visible');
-        continue;
-      }
-      mover=el;
+    for (const bar of bars) {
+      set(bar,'visibility','hidden'); set(bar,'pointer-events','none');
     }
-    const offset=Math.round(gap-7);
-    set(mover,'transition','none');
-    if(getComputedStyle(mover).translate==='none') set(mover,'translate','0 '+offset+'px');
-    else {
-      const base=getComputedStyle(mover).transform;
-      set(mover,'transform','translateY('+offset+'px) '+(base==='none'?'':base));
-    }
-    if(getComputedStyle(mover).position==='static') set(mover,'position','relative');
-    set(mover,'z-index','1000');
-    const moved=e.getBoundingClientRect();
-    const hit=document.elementFromPoint(moved.left+moved.width/2,moved.top+moved.height/2);
-    if (Math.abs(dock.getBoundingClientRect().bottom-bottom+7)>3 ||
-        (hit && !dock.contains(hit) && hit.closest('dialog,[aria-modal=true]'))) restore();
   }
-  function update(){
+
+  function dockEditor(field,width,bottom,unit) {
+    const found=rowFor(field,width,bottom,unit);
+    if (!found) return;
+    const {row,edge,peers=[]}=found;
+    previous=field;
+    if (observing!==row) {resize.disconnect();resize.observe(row);observing=row}
+    const delta=bottom-7*unit-edge;
+    if (Math.abs(delta)<unit) return;
+    if (bottom-edge > 12*unit) coverTabs(row,edge,bottom,width,unit);
+    let mover=row;
+    const r=box(row);
+    // A clipped footer must move as a unit. Its navigation then falls outside
+    // the native viewport; never unclip the message scroller or the page.
+    for (let el=parent(row);el && el!==document.body && el!==document.documentElement;el=parent(el)) {
+      const a=box(el);
+      if (!a.height || !a.width) continue;
+      const style=getComputedStyle(el);
+      if (a.top<r.top-44*unit || a.height>r.height+155*unit) break;
+      if (a.bottom<bottom-6*unit && (style.overflowY!=='visible' ||
+          /paint|strict|content/.test(style.contain) || style.clipPath!=='none')) mover=el;
+    }
+    const shift = (el,offset) => {
+      const before=box(el).bottom;
+      const style=getComputedStyle(el);
+      const transform=style.transform;
+      set(el,'transition','none');
+      if (style.position==='static') set(el,'position','relative');
+      set(el,'z-index','1000');
+      const apply=style.translate==='none' && CSS.supports('translate','0 1px')
+        ? n=>set(el,'translate','0 '+n+'px')
+        : n=>set(el,'transform','translateY('+n+'px) '+(transform==='none'?'':transform));
+      apply(offset);
+      // Correct for scaled ancestor transforms once, without feedback loops.
+      const actual=box(el).bottom-before;
+      if (Math.abs(actual)>1 && Math.abs(actual-offset)>unit) apply(offset*offset/actual);
+    };
+    shift(mover,delta);
+    for (const peer of peers) if (!mover.contains(peer)) shift(peer,delta);
+    const now=box(field);
+    const x=now.left+now.width/2, y=now.top+now.height/2;
+    const hit=document.elementFromPoint(x,y);
+    if (hit?.closest(exclude) && !row.contains(hit)) {restore();return}
+    // If a tall clipping ancestor blocks the translated row, use a fixed
+    // position in place. Preserve original editor events, focus and IME.
+    if (Math.abs(box(row).bottom-r.bottom-delta)>2*unit ||
+        (hit && !row.contains(hit) && !field.getRootNode().host)) {
+      restore();
+      if (bottom-edge > 12*unit) coverTabs(row,edge,bottom,width,unit);
+      for (const peer of peers) shift(peer,delta);
+      set(row,'transition','none');set(row,'position','fixed');
+      set(row,'margin','0');set(row,'box-sizing','border-box');
+      set(row,'z-index','1000');set(row,'width',r.width+'px');
+      set(row,'left',r.left+'px');set(row,'right','auto');
+      set(row,'top',r.top+delta+'px');set(row,'bottom','auto');
+      const moved=box(row);
+      set(row,'left',(2*r.left-moved.left)+'px');
+      set(row,'top',(r.top+delta+r.bottom+delta-moved.bottom)+'px');
+      const check=box(field);
+      const target=document.elementFromPoint(check.left+check.width/2,check.top+check.height/2);
+      if (Math.abs(box(row).bottom-r.bottom-delta)>3*unit ||
+          (target && !row.contains(target) && !field.getRootNode().host)) restore();
+    }
+  }
+
+  let nativeWidth=0;
+  function sync() {
+    raf=0;
+    restore();
+    const width=vv.width;
+    // UIKit reports points. visualViewport reports CSS px and can be panned
+    // or zoomed. The native height already excludes the keyboard.
+    const unit=nativeWidth>0 ? width/nativeWidth : 1;
+    const height=nativeHeight>0 ? nativeHeight*unit : vv.height;
+    const bottom=vv.offsetTop+height;
+    const typing=nativeHeight>0 || innerHeight-vv.height>100*unit;
+    if ((nativeWidth || width)>600 || height<125*unit || unit<=0 || vv.scale>1.5) {
+      previous=null;resize.disconnect();observing=null;return;
+    }
+    if (!typing) {
+      previous=null;resize.disconnect();observing=null;
+      if(vv.scale<=1.02 && width<=600) restingLayout(width,bottom);
+      return;
+    }
+    const field=editor(bottom,unit);
+    if (!field) {previous=null;resize.disconnect();observing=null;return}
+    dockEditor(field,width,bottom,unit);
+  }
+  function update() {
     if (!raf) raf=requestAnimationFrame(sync);
-    clearTimeout(timer);timer=setTimeout(sync,350);
+    clearTimeout(timer);
+    timer=setTimeout(()=>{if(!raf) raf=requestAnimationFrame(sync)},310);
   }
-  const initial = new MutationObserver(() => {
-    if (document.querySelector(fields)) update();
+  // Streaming a response can mutate the transcript for every token. Only
+  // remeasure if the editor/footer itself changes, not the whole transcript.
+  let composing=false;
+  const changes = new MutationObserver(records=>{
+    if (composing && previous?.isConnected) return;
+    if ((previous && !previous.isConnected) || records.some(rec=>
+        observing?.contains(rec.target) || Array.from(rec.addedNodes).some(el=>
+          el.nodeType===1 && (el.matches(fields) || el.querySelector(fields) ||
+          (nativeHeight && (el.matches('nav,[role=tablist]') || rec.target===observing?.parentElement)))))) update();
   });
-  initial.observe(document.documentElement,{childList:true,subtree:true});
-  // SPA route changes may mount the editor after login.
-  setTimeout(()=>initial.disconnect(),30000);
-  update();
-  window.yeeMuseKeyboard = h => {nativeHeight=h;update()};
+  changes.observe(document.documentElement,{childList:true,subtree:true});
+  window.yeeMuseKeyboard = (height,width=0) => {
+    nativeHeight=Math.max(0,height); nativeWidth=width; update();
+  };
   vv.addEventListener('resize',update);
   vv.addEventListener('scroll',update);
-  for(const event of ['focusin','focusout','input']) document.addEventListener(event,update,true);
-  window.addEventListener('pagehide',()=>{cancelAnimationFrame(raf);raf=0;clearTimeout(timer);nativeHeight=0;resize.disconnect();observing=null;previous=null;restore()});
+  document.addEventListener('compositionstart',()=>{composing=true},true);
+  document.addEventListener('compositionend',()=>{composing=false;update()},true);
+  document.addEventListener('input',event=>{if (!event.isComposing && !composing) update()},true);
+  for(const event of ['focusin','focusout']) document.addEventListener(event,()=>{composing=false;update()},true);
+  for(const event of ['resize','pageshow','orientationchange']) window.addEventListener(event,update);
+  document.addEventListener('transitionend',event=>{
+    if (nativeHeight && observing && event.target.contains(observing)) update();
+  },true);
+  window.addEventListener('pagehide',()=>{
+    composing=false;
+    cancelAnimationFrame(raf);raf=0;clearTimeout(timer);
+    nativeHeight=nativeWidth=0;resize.disconnect();observing=null;previous=null;restore();
+  });
+  update();
 })();
 """#
   private static let hintWorld = WKContentWorld.world(name: "YeeAgent.MuseLabel")
@@ -869,16 +989,17 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private let popupContainer = UIView()
   private let popupHeader = UIView()
   private let popupDomainLabel = UILabel()
-  private let popupBrowserButton = UIButton(type: .system)
-  private var museLink: URL? { didSet { popupBrowserButton.isHidden = museLink == nil } }
   private let popupCloseButton = UIButton(type: .system)
   private let popupWebSlot = UIView()
 
   private var mainWebView: WKWebView?
   private var popupWebView: WKWebView?
   private var popupCommitted = false
-  private var isConnectorOAuthPopup = false
-  private var isConnectorOAuthMain = false
+  private var popupTrusted = false
+  private var popupPublicGET = false
+  private var mainPublicGET = false
+  private var popupConnectorHost: String?
+  private var mainConnectorHost: String?
   private var pendingDismiss = false
   private var activeDownloads: [ObjectIdentifier: (download: AnyObject, file: URL?, hintName: String?, mimeType: String?)] = [:]
   private var jsDownloadSessions: [String: (fileUrl: URL, handle: FileHandle, filename: String, mimeType: String, totalBytes: Int64)] = [:]
@@ -1069,7 +1190,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       gesture.maximumNumberOfTouches = 1
       view.addGestureRecognizer(gesture)
     }
-    for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+    for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(museKeyboard(_:)), name: name, object: nil)
     }
     if currentSpec.providerId == "muse" {
@@ -1087,23 +1208,52 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
   }
 
+  // Give the actual WebKit viewport the available screen area. The bridge
+  // receives the remaining height, never a second inset to subtract in CSS.
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    if #available(iOS 17.0, *) { syncMuseViewport() }
+  }
+
+  @available(iOS 17.0, *)
+  private func syncMuseViewport(force: Bool = false) {
+    guard currentSpec.providerId == "muse", let web = mainWebView, web.window != nil else { return }
+    let guide = view.keyboardLayoutGuide.layoutFrame
+    let visible = guide.width >= view.bounds.width * 0.9 && guide.height > 70 &&
+      guide.maxY >= view.bounds.maxY - 1
+    let top = web.convert(CGPoint(x: guide.midX, y: guide.minY), from: view).y
+    publishMuseViewport(web, height: visible ? top - web.bounds.minY : 0, force: force)
+  }
+
+  private func publishMuseViewport(_ web: WKWebView, height: CGFloat, force: Bool = false) {
+    guard web.bounds.width > 0, web.bounds.height > 0, ownsView(web),
+          height <= 0 || (popupContainer.isHidden && !securityPaused && mainConnectorHost == nil) else { return }
+    let size = CGSize(width: web.bounds.width, height: max(0, height))
+    guard force || museViewport != size else { return }
+    museViewport = size
+    web.evaluateJavaScript("window.yeeMuseKeyboard?.(\(size.height),\(size.width))",
+                           in: nil, in: Self.hintWorld, completionHandler: nil)
+  }
+
   @objc private func museKeyboard(_ note: Notification) {
     guard currentSpec.providerId == "muse", let web = mainWebView,
-          let window = web.window, ownsView(web), popupWebView == nil else { return }
-    var height: CGFloat = 0
-    if note.name != UIResponder.keyboardWillHideNotification,
-       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-      let covered = web.bounds.intersection(window.screen.coordinateSpace.convert(frame, to: web))
-      if !covered.isNull, covered.width >= web.bounds.width * 0.9, covered.height > 100,
-         covered.maxY >= web.bounds.maxY - 1 {
-        height = covered.minY - web.bounds.minY
-      }
+          let window = web.window, popupContainer.isHidden else { return }
+    if note.name == UIResponder.keyboardWillHideNotification || note.name == UIResponder.keyboardDidHideNotification {
+      publishMuseViewport(web, height: 0, force: true)
+      return
     }
-    web.evaluateJavaScript("window.yeeMuseKeyboard?.(\(height))", in: nil, in: Self.hintWorld, completionHandler: nil)
+    // Also handle iOS 14–16 and keyboards whose input/accessory height
+    // changes without the web view receiving a visualViewport resize.
+    guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+    let rect = window.screen.coordinateSpace.convert(frame, to: web)
+    let docked = rect.width >= web.bounds.width * 0.9 && rect.height > 70 &&
+      frame.maxY >= window.screen.bounds.maxY - 1 && frame.minY < window.screen.bounds.maxY
+    publishMuseViewport(web, height: docked ? rect.minY - web.bounds.minY : 0, force: true)
   }
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    if #available(iOS 17.0, *) { syncMuseViewport(force: true) }
     if pendingDismiss {
       pendingDismiss = false
       if presentingViewController != nil {
@@ -1231,13 +1381,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupDomainLabel.translatesAutoresizingMaskIntoConstraints = false
     popupHeader.addSubview(popupDomainLabel)
 
-    popupBrowserButton.setTitle(AccountSessionLanguage.text("浏览器打开", "Browser"), for: .normal)
-    popupBrowserButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
-    popupBrowserButton.translatesAutoresizingMaskIntoConstraints = false
-    popupBrowserButton.addTarget(self, action: #selector(openMuseLink), for: .touchUpInside)
-    popupBrowserButton.isHidden = true
-    popupBrowserButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-    popupHeader.addSubview(popupBrowserButton)
     popupCloseButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
     popupCloseButton.addTarget(self, action: #selector(handleClosePopupTapped), for: .touchUpInside)
     popupCloseButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1292,10 +1435,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
       popupDomainLabel.leadingAnchor.constraint(equalTo: popupHeader.leadingAnchor, constant: 12),
       popupDomainLabel.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
-      popupDomainLabel.trailingAnchor.constraint(lessThanOrEqualTo: popupBrowserButton.leadingAnchor, constant: -8),
-      popupBrowserButton.trailingAnchor.constraint(equalTo: popupCloseButton.leadingAnchor, constant: -16),
-      popupBrowserButton.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
-      popupBrowserButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      popupDomainLabel.trailingAnchor.constraint(lessThanOrEqualTo: popupCloseButton.leadingAnchor, constant: -12),
 
       popupCloseButton.trailingAnchor.constraint(equalTo: popupHeader.trailingAnchor, constant: -12),
       popupCloseButton.centerYAnchor.constraint(equalTo: popupHeader.centerYAnchor),
@@ -1322,7 +1462,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     consecutiveLoggedOutCount = 0
     staleResetDone = false
     hasConfirmedAuth = false
-    isConnectorOAuthMain = false
+    mainConnectorHost = nil
+    mainPublicGET = false
     backButton.setTitle(AccountSessionLanguage.text("← 返回", "← Back"), for: .normal)
     reloadButton.setTitle(AccountSessionLanguage.text("刷新", "Refresh"), for: .normal)
     popupCloseButton.setTitle(AccountSessionLanguage.text("关闭弹窗", "Close"), for: .normal)
@@ -1352,7 +1493,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
 
     let dataStore: WKWebsiteDataStore
     if #available(iOS 17.0, *) {
-      let persistentStore = WKWebsiteDataStore(forIdentifier: uuid)
+      let persistentStore = ProfileCookieStore.open(uuid, retainSession: spec.providerId == "muse")
       if let proxyRaw = spec.proxyUrl, !proxyRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         guard let proxyCfg = Self.buildHttpConnectProxyConfig(raw: proxyRaw) else {
           AccountSessionCoordinator.shared.emitSessionFailed(
@@ -1430,11 +1571,20 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     wv.customUserAgent = Self.safariUserAgent
     wv.translatesAutoresizingMaskIntoConstraints = false
     contentContainer.addSubview(wv)
+    museViewport = nil
+    let bottom: NSLayoutYAxisAnchor
+    if #available(iOS 17.0, *), spec.providerId == "muse" {
+      // With no keyboard the page still gets the home-indicator area.
+      view.keyboardLayoutGuide.usesBottomSafeArea = false
+      bottom = view.keyboardLayoutGuide.topAnchor
+    } else {
+      bottom = contentContainer.bottomAnchor
+    }
     NSLayoutConstraint.activate([
       wv.topAnchor.constraint(equalTo: contentContainer.topAnchor),
       wv.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
       wv.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
-      wv.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+      wv.bottomAnchor.constraint(equalTo: bottom),
     ])
     mainWebView = wv
 
@@ -1443,6 +1593,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       spinner.stopAnimating()
       wv.setAllMediaPlaybackSuspended(false, completionHandler: nil)
       wv.evaluateJavaScript("window.yeeMuseKeyboard?.(0)", in: nil, in: Self.hintWorld, completionHandler: nil)
+      if #available(iOS 17.0, *) { syncMuseViewport(force: true) }
       AccountSessionCoordinator.shared.emitPageCommitVisible(spec: spec, url: current.absoluteString)
       wv.evaluateJavaScript("document.readyState") { [weak self, weak wv] result, error in
         guard let self, let wv, self.ownsView(wv, spec: spec) else { return }
@@ -1689,7 +1840,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let delta = gesture.translation(in: view)
     let travel = gesture.edges == .left ? delta.x : -delta.x
     guard travel >= max(60, min(100, view.bounds.width * 0.16)), travel > abs(delta.y) * 1.7 else { return }
-    let web = popupWebView ?? mainWebView
+    let web = popupContainer.isHidden ? mainWebView : popupWebView
     guard let web, ownsView(web), web.scrollView.zoomScale <= web.scrollView.minimumZoomScale + 0.01 else { return }
     let point = gesture.location(in: view)
     let origin = view.convert(CGPoint(x: point.x - delta.x, y: point.y - delta.y), to: web)
@@ -1711,19 +1862,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       guard let self else { return }
       self.checkingEdgeBack = false
       guard case .success(let allowed) = result, allowed as? Bool == true, let web,
-            self.ownsView(web, spec: spec), web === (self.popupWebView ?? self.mainWebView),
+            self.ownsView(web, spec: spec), web === (self.popupContainer.isHidden ? self.mainWebView : self.popupWebView),
             !self.isBeingDismissed, self.presentedViewController == nil, self.view.window != nil else { return }
       guard !UIAccessibility.isReduceMotionEnabled else { self.handleBackTapped(); return }
-      let surface = self.popupWebView == nil ? self.view! : self.popupContainer
+      let surface = self.popupContainer.isHidden ? self.view! : self.popupContainer
       let offset = self.view.bounds.width * (delta.x < 0 ? -1 : 1)
       self.checkingEdgeBack = true
       UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: {
         surface.transform = CGAffineTransform(translationX: offset, y: 0)
       }) { [weak self, weak web] _ in
-        surface.transform = .identity
+        defer { surface.transform = .identity }
         guard let self else { return }
         self.checkingEdgeBack = false
-        guard let web, self.ownsView(web, spec: spec), web === (self.popupWebView ?? self.mainWebView),
+        guard let web, self.ownsView(web, spec: spec), web === (self.popupContainer.isHidden ? self.mainWebView : self.popupWebView),
               self.presentedViewController == nil, !self.isBeingDismissed else { return }
         self.finishBack(animated: false)
       }
@@ -1733,9 +1884,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   @objc private func handleBackTapped() { finishBack(animated: true) }
 
   private func finishBack(animated: Bool) {
-    if !popupContainer.isHidden {
+    if popupWebView != nil {
+      let visible = !popupContainer.isHidden
       closePopupWebView()
-      return
+      if visible { return }
     }
     persistLegacyCookiesIfNeeded()
     probeTimer?.invalidate()
@@ -1743,7 +1895,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     cancelAllDownloads()
     let spec = currentSpec
     if #available(iOS 17.0, *), spec.providerId == "muse", !securityPaused,
-       !isConnectorOAuthMain, hasConfirmedAuth, consecutiveLoggedOutCount == 0, committedSent,
+       mainConnectorHost == nil, hasConfirmedAuth, consecutiveLoggedOutCount == 0, committedSent,
        let web = mainWebView, !web.isLoading, ownsView(web), let url = web.url,
        ["muse.ai", "www.muse.ai"].contains(url.host?.lowercased() ?? ""),
        url.scheme == "https", url.query == nil, url.fragment == nil,
@@ -1786,10 +1938,6 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
        let items = comps.queryItems {
       let keys = Set(items.map(\.name))
-      if (keys.contains("client_id") && (!keys.isDisjoint(with: ["redirect_uri", "response_type", "scope", "state"])))
-        || (keys.contains("response_type") && keys.contains("redirect_uri")) {
-        return true
-      }
       hasGithubFlowParam = !keys.isDisjoint(with: ["state", "setup_action", "installation_id", "return_to"])
     }
     let path = url.path.lowercased()
@@ -1798,9 +1946,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       "/sso", "/login/oauth", "/dialog/oauth", "/installations", "/login/device",
       "/sessions/two-factor", "/sessions/verified-device",
     ]
-    if oauthPaths.contains(where: { path.contains($0) }) {
-      return true
-    }
+    if host == "github.com" && oauthPaths.contains(where: { path.contains($0) }) { return true }
     if host == "github.com" || host.hasSuffix(".github.com") {
       if path == "/login"
         || path.hasPrefix("/login/")
@@ -1815,31 +1961,53 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     let brokerHosts = [
       "pipedream.com", "composio.dev", "nango.dev", "merge.dev", "paragon.com", "smithery.ai",
-      "login.microsoftonline.com", "login.live.com", "auth.atlassian.com", "api.notion.com",
+      "login.microsoftonline.com", "login.live.com", "auth.atlassian.com", "id.atlassian.com", "api.notion.com",
       "accounts.spotify.com", "okta.com", "auth0.com", "duosecurity.com",
       "open.feishu.cn", "open.larksuite.com", "login.dingtalk.com",
     ]
     return brokerHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") })
   }
 
-  private func isMuseOutbound(_ url: URL) -> Bool {
-    currentSpec.providerId == "muse" && url.scheme?.lowercased() == "https" &&
-      url.host?.lowercased() == "l.meta.ai" && url.user == nil && url.password == nil &&
-      (url.port == nil || url.port == 443) && !isConnectorOAuthPopup && !isConnectorOAuthMain
+  private func museRoute(_ url: URL, in web: WKWebView, trustedStart: Bool) -> MuseNavigation.Route {
+    let coordinator = AccountSessionCoordinator.shared
+    let connector = web === popupWebView ? popupConnectorHost : mainConnectorHost
+    return MuseNavigation.route(url,
+      allowed: coordinator.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts),
+      googleAuth: coordinator.isGoogleAuthSupportHost(url), connectorHost: connector,
+      startConnector: (trustedStart || connector != nil) && isMuseConnectorOAuthUrl(url))
   }
 
-  @objc private func openMuseLink() {
-    guard let url = museLink, isMuseOutbound(url) else { return }
-    UIApplication.shared.open(url, options: [:]) { [weak self] ok in
-      guard let self, self.museLink == url else { return }
-      if ok { self.closePopupWebView() }
-      else { self.popupDomainLabel.text = AccountSessionLanguage.text("无法打开", "Open failed") }
+  // Only a real top-level click can hand off without confirmation. A script
+  // popup or server redirect needs an explicit choice; never replay a POST.
+  private func finishMuseLink(_ web: WKWebView, destination: URL?, clicked: Bool = false) {
+    let spec = currentSpec
+    if web === popupWebView { closePopupWebView() }
+    guard let main = mainWebView, ownsView(main, spec: spec),
+          viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+    guard let url = destination, let host = url.host, !securityPaused else {
+      showDownloadMessage(title: AccountSessionLanguage.text("无法打开链接", "Cannot open link"),
+        message: AccountSessionLanguage.text("此跳转不符合当前账号的浏览规则。", "This navigation is not allowed for this profile."))
+      return
     }
+    let open = { [weak self, weak main] in
+      guard let self, let main, self.ownsView(main, spec: spec), !self.securityPaused else { return }
+      UIApplication.shared.open(url, options: [:]) { [weak self, weak main] ok in
+        guard !ok, let self, let main, self.ownsView(main, spec: spec) else { return }
+        self.showDownloadMessage(title: AccountSessionLanguage.text("浏览器打开失败", "Browser could not open link"), message: host)
+      }
+    }
+    if clicked { open(); return }
+    let alert = UIAlertController(title: AccountSessionLanguage.text("在系统浏览器打开？", "Open in browser?"),
+      message: host, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("取消", "Cancel"), style: .cancel))
+    alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("打开", "Open"), style: .default) { _ in open() })
+    present(alert, animated: true)
   }
 
   private func closePopupWebView() {
-    museLink = nil
-    isConnectorOAuthPopup = false
+    popupTrusted = false
+    popupPublicGET = false
+    popupConnectorHost = nil
     if let popup = popupWebView,
        popup.configuration.userContentController !== mainWebView?.configuration.userContentController {
       popup.configuration.userContentController.removeScriptMessageHandler(forName: "maamDownload")
@@ -1850,18 +2018,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     popupWebView = nil
     popupCommitted = false
     popupContainer.isHidden = true
-  }
-
-  private func safeFrameRequestUrl(_ frame: WKFrameInfo?) -> URL? {
-    guard let frameObj = frame as NSObject? else { return nil }
-    guard let rawReq = frameObj.value(forKey: "request") else { return nil }
-    if let urlReq = rawReq as? URLRequest {
-      return urlReq.url
-    }
-    if let nsReq = rawReq as? NSURLRequest {
-      return nsReq.url
-    }
-    return nil
+    if #available(iOS 17.0, *) { syncMuseViewport(force: true) }
   }
 
   func webView(
@@ -1878,10 +2035,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let targetIsAllowed = AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts)
     let resolveSourceIsAllowed: () -> Bool = { [weak self, weak webView] in
       guard let self else { return false }
-      let sourceFrame = (navigationAction as NSObject).value(forKey: "sourceFrame") as? WKFrameInfo
-      let sourceUrl = self.safeFrameRequestUrl(sourceFrame)
+      let sourceUrl = navigationAction.sourceFrame.request.url
       let isPopupInitialFromAllowed = webView === self.popupWebView
-        && !self.popupCommitted
+        && !self.popupCommitted && (self.currentSpec.providerId != "muse" || self.popupTrusted)
         && (sourceUrl == nil || sourceUrl?.absoluteString == "about:blank")
         && AccountSessionCoordinator.shared.hostMatchesAllowed(self.mainWebView?.url, allowedHosts: self.currentSpec.allowedHosts)
       return isPopupInitialFromAllowed || AccountSessionCoordinator.shared.hostMatchesAllowed(
@@ -1889,18 +2045,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       )
     }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-    if isMainFrame, navigationAction.request.httpMethod == "GET", isMuseOutbound(url),
-       resolveSourceIsAllowed() {
-      if webView === popupWebView { museLink = url }
-      if navigationAction.navigationType == .linkActivated {
-        decisionHandler(.cancel)
-        if webView === popupWebView { openMuseLink() }
-        else { UIApplication.shared.open(url) }
-        return
-      }
-    }
     if #available(iOS 14.5, *),
-       (navigationAction.shouldPerformDownload || (isMainFrame && shouldTreatUrlAsDirectDownload(url, isPopup: webView === popupWebView))),
+       (navigationAction.shouldPerformDownload || (isMainFrame && shouldTreatUrlAsDirectDownload(url, isPopup: webView === popupWebView || (currentSpec.providerId == "muse" && navigationAction.targetFrame == nil)))),
        (scheme == "https" || scheme == "blob" || scheme == "data"),
        targetIsAllowed || resolveSourceIsAllowed() {
       decisionHandler(.download)
@@ -1917,10 +2063,38 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       decisionHandler(policy)
       return
     }
-    if scheme != "https" {
-      if webView === popupWebView && !popupCommitted && museLink == nil {
-        closePopupWebView()
+    if currentSpec.providerId == "muse" {
+      let popup = webView === popupWebView
+      let source = navigationAction.sourceFrame
+      let initial = popup && !popupCommitted && popupTrusted
+      let trusted = (source.isMainFrame || initial) && resolveSourceIsAllowed()
+      let route = museRoute(url, in: webView, trustedStart: trusted)
+      switch route {
+      case .account, .connector:
+        if navigationAction.targetFrame != nil {
+          let host = route == .connector ? url.host?.lowercased() : nil
+          let publicGET = navigationAction.request.httpMethod == "GET" && trusted &&
+            route == .account && MuseNavigation.canShare(url) && !isMuseConnectorOAuthUrl(url)
+          if popup {
+            popupConnectorHost = host
+            popupPublicGET = publicGET
+          } else {
+            mainConnectorHost = host
+            mainPublicGET = publicGET
+          }
+        }
+        decisionHandler(.allow)
+      case .browser, .reject:
+        let get = navigationAction.request.httpMethod == "GET"
+        let click = navigationAction.navigationType == .linkActivated
+        let offer = route == .browser && get && trusted && (click || navigationAction.navigationType == .other)
+        decisionHandler(.cancel)
+        if trusted || popup { finishMuseLink(webView, destination: offer ? url : nil, clicked: click && source.isMainFrame) }
       }
+      return
+    }
+    if scheme != "https" {
+      if webView === popupWebView && !popupCommitted { closePopupWebView() }
       decisionHandler(.cancel)
       return
     }
@@ -1941,31 +2115,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         return
       }
     }
-    if targetIsAllowed
-      || (currentSpec.providerId == "muse" && AccountSessionCoordinator.shared.isGoogleAuthSupportHost(url)) {
-      if webView !== popupWebView && targetIsAllowed {
-        isConnectorOAuthMain = false
-      }
+    if targetIsAllowed {
       if webView === popupWebView, let host = url.host {
         popupDomainLabel.text = "🔒 \(host)"
       }
       decisionHandler(.allow)
       return
-    }
-    if currentSpec.providerId == "muse" && scheme == "https" {
-      if webView === popupWebView && (isConnectorOAuthPopup || isMuseConnectorOAuthUrl(url)) {
-        isConnectorOAuthPopup = true
-        if let host = url.host {
-          popupDomainLabel.text = "🔒 \(host)"
-        }
-        decisionHandler(.allow)
-        return
-      }
-      if webView !== popupWebView && (isConnectorOAuthMain || isMuseConnectorOAuthUrl(url)) {
-        isConnectorOAuthMain = true
-        decisionHandler(.allow)
-        return
-      }
     }
     if navigationAction.request.httpMethod == "GET",
        (navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .other),
@@ -1973,9 +2128,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       decisionHandler(.allow)
       return
     }
-    if webView === popupWebView && !popupCommitted && museLink == nil {
-      closePopupWebView()
-    }
+    if webView === popupWebView && !popupCommitted { closePopupWebView() }
     decisionHandler(.cancel)
   }
 
@@ -2018,12 +2171,20 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if #available(iOS 14.5, *), isDownload, (200..<300).contains(http?.statusCode ?? 200),
        (scheme == "https" || scheme == "blob" || scheme == "data") {
       decisionHandler(.download)
-    } else if navigationResponse.isForMainFrame, scheme == "https",
-              !targetIsAllowed,
-              !isGoogleAuthSupport {
-      if webView === popupWebView && !popupCommitted && museLink == nil {
-        closePopupWebView()
+    } else if currentSpec.providerId == "muse", navigationResponse.isForMainFrame,
+              let final = response.url, (scheme == "https" || scheme == "http") {
+      let route = museRoute(final, in: webView, trustedStart: false)
+      if route == .account || route == .connector {
+        if webView === popupWebView { popupDomainLabel.text = final.host }
+        decisionHandler(.allow)
+      } else {
+        // The final HTTP destination may differ from the action after a 30x.
+        let wasGET = webView === popupWebView ? popupPublicGET : mainPublicGET
+        decisionHandler(.cancel)
+        finishMuseLink(webView, destination: route == .browser && wasGET && isHtmlMime ? final : nil)
       }
+    } else if navigationResponse.isForMainFrame, scheme == "https", !targetIsAllowed, !isGoogleAuthSupport {
+      if webView === popupWebView && !popupCommitted { closePopupWebView() }
       decisionHandler(.cancel)
     } else {
       decisionHandler(.allow)
@@ -2033,6 +2194,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     guard ownsView(webView) else { return }
     if webView === popupWebView {
+      if currentSpec.providerId == "muse" {
+        guard MuseNavigation.isContent(webView.url) else {
+          if popupCommitted { closePopupWebView() }
+          return
+        }
+        if let host = webView.url?.host { popupDomainLabel.text = host }
+      }
       popupCommitted = true
       popupContainer.isHidden = false
       return
@@ -2049,6 +2217,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     guard ownsView(webView) else { return }
     let spec = currentSpec
     if webView === mainWebView {
+      if #available(iOS 17.0, *) { syncMuseViewport(force: true) }
       spinner.stopAnimating()
       persistLegacyCookiesIfNeeded()
       runProbeTick()
@@ -2113,13 +2282,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       if nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102 {
         return
       }
-      if museLink != nil {
-        popupDomainLabel.text = AccountSessionLanguage.text("加载失败", "Load failed")
-        return
-      }
-      if !popupCommitted {
+      if currentSpec.providerId == "muse" {
         closePopupWebView()
-      }
+        showDownloadMessage(title: AccountSessionLanguage.text("网页加载失败", "Page failed to load"),
+          message: AccountSessionLanguage.text("请检查网络或账号登录状态。", "Check your network or sign-in status."))
+      } else if !popupCommitted { closePopupWebView() }
       return
     }
     guard webView === mainWebView else { return }
@@ -2535,7 +2702,24 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     ])
     popupWebView = popup
     popupCommitted = false
-    if let url = navigationAction.request.url, isMuseOutbound(url) { museLink = url }
+    if currentSpec.providerId == "muse" {
+      popupTrusted = navigationAction.sourceFrame.isMainFrame && AccountSessionCoordinator.shared.hostMatchesAllowed(
+        navigationAction.sourceFrame.request.url ?? webView.url, allowedHosts: currentSpec.allowedHosts)
+      if popupTrusted, let target = navigationAction.request.url {
+        let route = museRoute(target, in: popup, trustedStart: true)
+        if route == .connector { popupConnectorHost = target.host?.lowercased() }
+        popupPublicGET = route == .account && navigationAction.request.httpMethod == "GET"
+          && MuseNavigation.canShare(target) && !isMuseConnectorOAuthUrl(target)
+      }
+      // A blank document may be followed by a scripted navigation. Never show
+      // it, and don't leave an invisible popup suppressing keyboard updates.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak popup] in
+        guard let self, let popup, self.popupWebView === popup, self.ownsView(popup), !self.popupCommitted else { return }
+        self.closePopupWebView()
+        self.showDownloadMessage(title: AccountSessionLanguage.text("新窗口加载超时", "Window timed out"),
+          message: AccountSessionLanguage.text("请返回原页面重新打开。", "Try the link again on the original page."))
+      }
+    }
     popupDomainLabel.text = navigationAction.request.url?.host.map { "🔒 \($0)" }
       ?? AccountSessionLanguage.text("登录窗口", "Sign-in window")
     return popup
@@ -2968,7 +3152,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let authEpoch = 0;
     const acceptAuth = (payload, generation) => {
       if (generation !== authEpoch || window.__yeeagentRestricted || !payload) return;
-      if (payload.ok === false || payload.authenticated === false) { markAuthInvalid(); return; }
+      // Keep a verified session on an ambiguous error envelope, just as the native probe does.
+      if (payload.error != null) return;
+      if (payload.authenticated === false) { markAuthInvalid(); return; }
       if (payload.ok === true || payload.authenticated === true) { acceptMuseIdentity(payload); markAuthOk(); }
     };
     const origFetch = window.fetch;
@@ -3003,7 +3189,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             if (path && noteRestriction(path, res.status)) return;
             if (isMuse && generation !== authEpoch) return;
             if (window.__yeeagentRestricted === true) return;
-            if (res.status === 401 && (path.startsWith('/api/') || parsedUrl.hostname === 'api.manus.im')) {
+            if (res.status === 401 && (!isMuse || !res.redirected) && (path.startsWith('/api/') || parsedUrl.hostname === 'api.manus.im')) {
               if ((initHost === 'muse.ai' || initHost.endsWith('.muse.ai')) && path !== '/api/auth/check') {
                 if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(true);
               } else {
@@ -3058,7 +3244,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             const r2 = await origFetch.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store', headers: {'Content-Type':'application/json'}, body: '{}' });
             if (generation !== authEpoch || window.__yeeagentProbeStopped) return;
             if (r2 && noteRestriction('/api/auth/check', r2.status, true)) return;
-            if (r2 && r2.status === 401) { markAuthInvalid(); return; }
+            if (r2 && !r2.redirected && r2.status === 401) { markAuthInvalid(); return; }
             if (r2 && r2.ok && !r2.redirected) {
               const auth = await r2.clone().json().catch(() => null);
               if (!window.__yeeagentProbeStopped) acceptAuth(auth, generation);

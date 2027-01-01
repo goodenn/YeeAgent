@@ -83,6 +83,17 @@ pub fn build_fresh_http1_protocol_client(
   proxy_url: Option<&url::Url>,
   timeout_secs: u64,
 ) -> Result<reqwest::Client, String> {
+  http1_client(proxy_url, timeout_secs, true)
+}
+
+// Native Muse cookies have already been matched to one request path. Do not
+// forward them to a new path via an automatic redirect, even on the same host.
+#[cfg(target_os = "ios")]
+pub(crate) fn muse_http_client(proxy_url: Option<&url::Url>, timeout_secs: u64) -> Result<reqwest::Client, String> {
+  http1_client(proxy_url, timeout_secs, false)
+}
+
+fn http1_client(proxy_url: Option<&url::Url>, timeout_secs: u64, follow_redirects: bool) -> Result<reqwest::Client, String> {
   let connect_timeout_secs = timeout_secs.clamp(8, 18);
   let mut builder = crate::platform::new_reqwest_client_builder_with_alpn(true)
     .user_agent(CHROME_UA)
@@ -91,6 +102,7 @@ pub fn build_fresh_http1_protocol_client(
     .pool_max_idle_per_host(0)
     .connect_timeout(Duration::from_secs(connect_timeout_secs))
     .timeout(Duration::from_secs(timeout_secs));
+  if !follow_redirects { builder = builder.redirect(reqwest::redirect::Policy::none()); }
   if let Some(upstream) = proxy_url {
     let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
     let proxy = reqwest::Proxy::all(effective.as_str())
@@ -816,7 +828,17 @@ pub async fn fetch_media_response_with_timeout(
       request = request.header(reqwest::header::REFERER, "https://www.doubao.com/");
     }
     if send_cookie {
-      request = request.header(reqwest::header::COOKIE, cookie_header);
+      #[cfg(target_os = "ios")]
+      let scoped;
+      #[cfg(target_os = "ios")]
+      let cookie_header = if provider_id.is_muse() {
+        // CDN URLs may be legitimate downloads, not Muse login origins.
+        if url.scheme() == "https" && url.host_str() == Some("muse.ai") {
+          scoped = crate::protocol_muse::muse_cookies::for_path(cookie_header, url.path());
+          scoped.as_str()
+        } else { "" }
+      } else { cookie_header };
+      if !cookie_header.is_empty() { request = request.header(reqwest::header::COOKIE, cookie_header); }
     }
     let response = request.send().await.ok()?;
     if response.status().is_success() {

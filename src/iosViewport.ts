@@ -80,29 +80,53 @@ function installEdgeBack() {
   type Start = { id: number; x: number; y: number; sign: number; time: number; layer: Element };
   let start: Start | null = null;
   let lastBack = -Infinity;
-  const layer = () => document.querySelector(".wx-mobile .inline-modal, .wx-mobile #mobile-group-back-btn");
+  const layer = () => document.querySelector(".wx-mobile .inline-modal") ??
+    document.querySelector(".wx-mobile #mobile-group-back-btn");
   const blocked = () => document.hidden || !!window.getSelection()?.toString() ||
     (window.visualViewport?.scale ?? 1) > 1.01 || !!document.querySelector("dialog[open]");
   let motion: Animation | undefined;
   let distance = 0;
-  const surface = (el: Element) => el.id === "mobile-group-back-btn" ? el.closest(".wx-stage, .group-chat") : el;
-  const animate = (el: Element, from: number, to: number, duration: number) => {
-    motion?.cancel();
-    if (document.documentElement?.dataset.reduceMotion === "true" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    motion = surface(el)?.animate?.([{translate: from + "px"}, {translate: to + "px"}],
-      {duration, fill:"forwards", easing:"ease-out"});
-    return motion;
+  const surface = (el: Element) => el.id === "mobile-group-back-btn" ? el.closest(".group-chat-stage, .wx-stage, .group-chat") : el;
+  const canSlide = () => (window as Window & { yeeCanSlideBack?: () => boolean }).yeeCanSlideBack?.() ?? true;
+  const reduced = () => !canSlide() || document.documentElement?.dataset.reduceMotion === "true" ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const clearMotion = () => {
+    const old = motion;
+    motion = undefined;
+    if (old) {
+      old.onfinish = null;
+      old.cancel();
+    }
+  };
+  const abort = () => {
+    start = null;
+    distance = 0;
+    clearMotion();
+  };
+  const settle = (el: Element, to: number, duration: number, onDone?: () => void) => {
+    const from = distance;
+    abort();
+    const slide = reduced() ? undefined : surface(el)?.animate?.(
+      [{translate: from + "px"}, {translate: to + "px"}],
+      {duration, fill: "both", easing: "ease-out"}
+    );
+    if (!slide) { onDone?.(); return; }
+    motion = slide;
+    slide.onfinish = () => {
+      if (motion !== slide) return;
+      // A close may synchronously render a different list. Release the
+      // composited page *before* invoking the shared back handler.
+      clearMotion();
+      if (layer() === el && !blocked()) onDone?.();
+    };
   };
   const reset = () => {
-    if (start && distance) {
-      const bounce = animate(start.layer, distance, 0, 150);
-      if (bounce) bounce.onfinish = () => bounce.cancel();
-    }
-    distance = 0;
-    start = null;
+    if (start && distance && layer() === start.layer && !document.hidden) settle(start.layer, 0, 150);
+    else abort();
   };
   document.addEventListener("touchstart", event => {
-    reset();
+    if (!start && motion && performance.now() - lastBack < 400 && event.touches.length === 1) return;
+    abort();
     if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
     const point = event.touches[0];
     const width = window.innerWidth;
@@ -127,14 +151,26 @@ function installEdgeBack() {
       if (event.cancelable) event.preventDefault();
       if (!document.querySelector(".yee-chat-menu[open]") && layer() === start.layer) {
         distance = start.sign * Math.min(dx * 0.65, window.innerWidth * 0.65);
-        animate(start.layer, distance, distance, 0);
+        if (!reduced()) {
+          // Scrub a single animation instead of stacking zero-time fills
+          // in the WebKit compositor for every touchmove.
+          if (!motion) {
+            motion = surface(start.layer)?.animate?.(
+              [{translate: "0px"}, {translate: start.sign * window.innerWidth + "px"}],
+              {duration: 1000, fill: "both", easing: "linear"}
+            );
+            motion?.pause();
+          }
+          if (motion) motion.currentTime = Math.abs(distance) / window.innerWidth * 1000;
+        }
       }
     }
   }, { capture: true, passive: false });
   document.addEventListener("touchend", event => {
     const s = start;
     const p = event.changedTouches[0];
-    if (!s || !p || event.touches.length || p.identifier !== s.id || blocked() ||
+    if (!s) return;
+    if (!p || event.touches.length || p.identifier !== s.id || blocked() ||
         layer() !== s.layer || performance.now() - s.time > 900) return reset();
     const dx = (p.clientX - s.x) * s.sign;
     if (dx < Math.max(60, Math.min(100, window.innerWidth * 0.16)) ||
@@ -145,16 +181,10 @@ function installEdgeBack() {
     const menu = document.querySelector<HTMLDetailsElement>(".yee-chat-menu[open]");
     if (menu) { menu.open = false; return reset(); }
     const mobile = window as Window & { __maamHandleAndroidBack?: () => boolean };
-    const slide = animate(s.layer, distance, s.sign * window.innerWidth, 185);
-    start = null;
-    distance = 0;
-    if (slide) slide.onfinish = () => {
-      if (layer() === s.layer && !blocked()) mobile.__maamHandleAndroidBack?.();
-      slide.cancel();
-    };
-    else mobile.__maamHandleAndroidBack?.();
+    settle(s.layer, s.sign * window.innerWidth, 185, () => mobile.__maamHandleAndroidBack?.());
   }, { capture: true, passive: false });
-  document.addEventListener("touchcancel", reset, true);
-  document.addEventListener("visibilitychange", reset);
-  window.addEventListener("pagehide", reset);
+  document.addEventListener("touchcancel", abort, true);
+  document.addEventListener("visibilitychange", abort);
+  window.addEventListener("pagehide", abort);
+  window.addEventListener("orientationchange", abort);
 }

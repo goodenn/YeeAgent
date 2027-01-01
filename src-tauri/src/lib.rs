@@ -3910,16 +3910,6 @@ async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn get_community_qr(force: Option<bool>) -> Result<updater::CommunityQrInfo, String> {
-  updater::fetch_community_qr(force.unwrap_or(false)).await
-}
-
-#[tauri::command]
-async fn get_special_thanks(force: Option<bool>) -> Result<updater::SpecialThanksInfo, String> {
-  updater::fetch_special_thanks(force.unwrap_or(false)).await
-}
-
-#[tauri::command]
 async fn get_sponsors(
   manager: State<'_, Arc<SessionManager>>,
   force: Option<bool>,
@@ -4856,8 +4846,6 @@ pub fn run() {
       download_and_install_update,
       apply_frontend_hot_update,
       rollback_frontend_hot_update,
-      get_community_qr,
-      get_special_thanks,
       get_sponsors,
       get_announcements,
       get_current_lottery,

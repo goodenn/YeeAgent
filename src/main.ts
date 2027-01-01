@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
-import { allowDiscard, cancelDiscardPrompt, installMobileSheets } from "./mobileSheets";
+import { allowDiscard, cancelDiscardPrompt, installMobileSheets, sheetHasEdits } from "./mobileSheets";
+import { messageLinks } from "./features/groupChat/messageLinks";
 import { installIosViewport } from "./iosViewport";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -164,7 +165,6 @@ import type {
   ScanQrResult,
   SelfHostedDeviceInfo,
   SiteAdaptersSnapshot,
-  SpecialThanksInfo,
   SponsorItem,
   SponsorsPayload,
   AnnouncementItem,
@@ -998,7 +998,6 @@ type ModalMode =
       error?: string;
     }
   | { kind: "update" }
-  | { kind: "thanks"; loading: boolean; data: SpecialThanksInfo | null; error?: string }
   | {
       kind: "sponsors";
       category: string;
@@ -5093,36 +5092,6 @@ function renderGroupAvatarGrid(
   return `<div class="wx-group-grid count-${members.length} ${sizeClass}">${cells}</div>`;
 }
 
-async function openSpecialThanksModal(force = false): Promise<void> {
-  await setModal({ kind: "thanks", loading: true, data: null });
-  try {
-    const data = await invoke<SpecialThanksInfo>("get_special_thanks", { force });
-    if (modal.kind === "thanks") {
-      modal = { kind: "thanks", loading: false, data };
-      rerenderPreservingScroll();
-    }
-  } catch (_err) {
-    if (modal.kind === "thanks") {
-      modal = {
-        kind: "thanks",
-        loading: false,
-        data: {
-          title: "特别感谢",
-          subtitle: "感谢每一位赞赏与支持「叠号」的朋友",
-          footerTip: "排名不分先后，名单持续更新中；头像与昵称从远端配置实时同步。",
-          updatedAt: null,
-          qq: [],
-          wechat: [],
-          alipay: [],
-          binance: [],
-          source: "fallback"
-        }
-      };
-      rerenderPreservingScroll();
-    }
-  }
-}
-
 const WELFARE_SEEN_LOTTERY_KEY = "maam_welfare_seen_lottery_v1";
 const seenSponsorImpressions = new Set<string>();
 
@@ -6891,7 +6860,7 @@ function renderSponsorCardsHtml(
   slot: "welfare" | "proxy_pool" = "welfare"
 ): string {
   if (items.length === 0) {
-    return `<div class="thanks-empty">${tHtml("暂无赞助信息")}</div>`;
+    return `<div class="sponsor-empty">${tHtml("暂无赞助信息")}</div>`;
   }
   return `
     <div class="welfare-sponsor-list ${compact ? "is-compact" : ""}">
@@ -7604,7 +7573,6 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           ${extTabsHtml}
           ${pluginsBridge ? `<button id="topbar-plugins-btn" class="lg-topbar-chip ${pluginsBridge.isPluginsModalOpen() ? "active" : ""}" title="${tHtml("AI 平台插件")}" type="button">🧩 ${tHtml("插件")}</button>` : ""}
-          <button id="topbar-thanks-btn" class="lg-topbar-chip thanks-chip ${modal.kind === "thanks" ? "active" : ""}" title="${tHtml("特别感谢 · 赞赏支持名单")}" type="button">♥ ${tHtml("特别感谢")}</button>
           ${renderSponsorsTopbarChip()}
           ${renderWelfareTopbarChip()}
           ${renderAnnouncementsTopbarBtn(false)}
@@ -12304,76 +12272,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   }
   if (modal.kind === "update") {
     return renderUpdateModal();
-  }
-  if (modal.kind === "thanks") {
-    const info = modal.data;
-    const renderThanksSection = (
-      title: string,
-      badgeCls: "qq" | "wechat" | "alipay" | "binance",
-      items: NonNullable<SpecialThanksInfo["wechat"]>
-    ) => {
-      const gridHtml =
-        items.length === 0
-          ? `<div class="thanks-empty">${tHtml("虚位以待，欢迎支持加入名单")}</div>`
-          : `
-            <div class="thanks-avatar-grid">
-              ${items
-                .map((item) => {
-                  const initial = Array.from(item.name.trim())[0]?.toUpperCase() || "★";
-                  const tip = item.note ? `${item.name} · ${item.note}` : item.name;
-                  return `
-                    <div class="thanks-avatar-card" title="${escapeHtml(tip)}">
-                      <div class="thanks-avatar-circle ${badgeCls}">
-                        ${
-                          item.avatarDataUrl
-                            ? `<img src="${escapeHtml(item.avatarDataUrl)}" alt="${escapeHtml(item.name)}" class="thanks-avatar-img" draggable="false" />`
-                            : `<span>${escapeHtml(initial)}</span>`
-                        }
-                      </div>
-                      <div class="thanks-avatar-name">${escapeHtml(item.name)}</div>
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>
-          `;
-      return `
-        <div class="thanks-section">
-          <div class="thanks-section-head">
-            <span class="thanks-cat-badge ${badgeCls}">${escapeHtml(title)}</span>
-            <span class="thanks-cat-count">${tHtml("{0} 位", items.length)}</span>
-          </div>
-          ${gridHtml}
-        </div>
-      `;
-    };
-    const bodyHtml = modal.loading
-      ? `<div class="community-qr-placeholder"><div class="community-spinner"></div><span>${tHtml("正在拉取特别感谢名单…")}</span></div>`
-      : modal.error
-        ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>`
-        : `
-          <div class="thanks-sections-wrap">
-            ${renderThanksSection(t("QQ 用户"), "qq", info?.qq ?? [])}
-            ${renderThanksSection(t("微信用户"), "wechat", info?.wechat ?? [])}
-            ${renderThanksSection(t("支付宝用户"), "alipay", info?.alipay ?? [])}
-            ${renderThanksSection(t("币安用户"), "binance", info?.binance ?? [])}
-          </div>
-        `;
-    return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card thanks-modal-card">
-          <div class="modal-title">♥ ${escapeHtml(t(info?.title || "特别感谢"))}</div>
-          <div class="modal-desc">${escapeHtml(t(info?.subtitle || "感谢每一位赞赏与支持「叠号」的朋友"))}</div>
-          ${bodyHtml}
-          <div class="community-tip-box">${escapeHtml(t(info?.footerTip || "排名不分先后，名单持续更新中；头像与昵称从远端配置实时同步。"))}</div>
-          ${info?.updatedAt ? `<div class="modal-hint">${tHtml("更新时间：{0}", escapeHtml(info.updatedAt))}</div>` : ""}
-          <div class="modal-footer">
-            <button id="modal-cancel-btn" class="btn" type="button">${tHtml("关闭")}</button>
-            <button id="thanks-refresh-btn" class="btn primary" type="button" ${modal.loading ? "disabled" : ""}>${modal.loading ? t("刷新中...") : t("刷新名单")}</button>
-          </div>
-        </div>
-      </div>
-    `;
   }
   if (modal.kind === "sponsors") {
     const spPayload = welfareState.sponsors;
@@ -18294,7 +18192,10 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     const lastMsg = directChat?.messages[directChat.messages.length - 1];
     const directPreview = formatDirectLastMessagePreview(lastMsg);
     const switchingKey = effectiveSwitchingKey(state);
-    const active = !switchingKey && viewMode === "provider" && isSameKey(state.activeAccount, acc);
+    // The iPhone list is the top-level page, not a persistent split view.
+    // activeAccount remains the backend target when its sheet closes.
+    const iosRow = state.platform === "ios";
+    const active = !iosRow && !switchingKey && viewMode === "provider" && isSameKey(state.activeAccount, acc);
     const switching = isSameKey(switchingKey, acc);
     const presence = resolveAccountPresence(state, acc);
     const quotaState = resolveQuotaState(acc);
@@ -18321,9 +18222,15 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     const pinned = desktopPinnedIds.has(id);
     const activityMs = Math.max(latestDirectTs, chatLastTouchMs[id] ?? 0);
     const selKey = proxyHealthKey(acc.providerId, acc.uuid);
-    const isSelected = chatSelectedAccountKeys.has(selKey);
+    const isSelected = (!iosRow || chatMultiSelectMode) && chatSelectedAccountKeys.has(selKey);
     visibleAccountKeys.push(selKey);
 
+    const labels = `
+              ${acc.groupName ? `<span class="wx-group-pill" title="${escapeHtml(acc.groupName)}">${escapeHtml(acc.groupName)}</span>` : ""}
+              ${renderVideoCooldownPillHtml(acc)}
+              <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
+            `;
+    const quotaStrip = renderSidebarQuotaStrip(acc, sidebarQuota);
     entries.push({
       id,
       pinned,
@@ -18337,16 +18244,14 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
             const av = resolveAccountAvatarUrl(acc);
             return `<div class="wx-chat-avatar ${av ? "has-photo" : ""} ${isAlertSub ? "warn" : ""}">
             ${av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`}
-            <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
+            ${iosRow ? "" : `<span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>`}
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>`;
           })()}
           <div class="wx-chat-body">
             <div class="wx-chat-top">
               <span class="wx-chat-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
-              ${acc.groupName ? `<span class="wx-group-pill" title="${escapeHtml(acc.groupName)}">${escapeHtml(acc.groupName)}</span>` : ""}
-              ${renderVideoCooldownPillHtml(acc)}
-              <span class="wx-brand-tag ${lightweight ? "proto" : "web"}">${escapeHtml(localizeProviderShortName(prov))}${lightweight ? t(" ⚡协议") : t(" · 网页")}</span>
+              ${iosRow ? "" : labels}
               ${timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
             </div>
             <div class="wx-chat-sub">
@@ -18360,7 +18265,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
                 }
               </span>
             </div>
-            ${renderSidebarQuotaStrip(acc, sidebarQuota)}
+            ${iosRow ? `<div class="yee-account-meta">${labels}${quotaStrip}</div>` : quotaStrip}
           </div>
           ${canDragMobChatRow(pinned) ? `<button class="mob-drag-handle" data-mob-chat-drag-id="${escapeHtml(id)}" data-mob-chat-pinned="${pinned ? "1" : "0"}" title="${tHtml("长按拖动排序")}" aria-label="${tHtml("长按拖动排序")}" type="button">${ICON_GRIP_SIX}</button>` : ""}
         </div>
@@ -20980,12 +20885,10 @@ function renderInlineMarkdown(text: string, memberAliases: string[]): string {
       if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
         return `<code class="md-inline-code">${escapeHtml(seg.slice(1, -1))}</code>`;
       }
-      const linkSegments = seg.split(/(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g);
-      return linkSegments
+      return messageLinks(seg)
         .map((part) => {
-          const lm = /^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
-          if (lm) {
-            return `<a class="md-link" href="${escapeHtml(lm[2])}" target="_blank" rel="noopener noreferrer">${renderPlainTextWithMentions(lm[1], memberAliases)}</a>`;
+          if (typeof part !== "string") {
+            return `<a class="md-link" href="${escapeHtml(part.href)}" target="_blank" rel="noopener noreferrer">${renderPlainTextWithMentions(part.label, memberAliases)}</a>`;
           }
           const urlSegments = part.split(/(https?:\/\/[^\s<>\]"']+)/g);
           return urlSegments
@@ -25311,17 +25214,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#update-github-btn")?.addEventListener("click", () => {
     void invoke("open_external_url", { url: PROJECT_GITHUB_URL }).catch(() => {});
-  });
-
-  document.querySelector("#topbar-thanks-btn")?.addEventListener("click", () => {
-    if (modal.kind !== "none") return;
-    void openSpecialThanksModal(false);
-  });
-
-  document.querySelector("#thanks-refresh-btn")?.addEventListener("click", () => {
-    if (modal.kind === "thanks" && !modal.loading) {
-      void openSpecialThanksModal(true);
-    }
   });
 
   document.querySelectorAll<HTMLElement>("[data-open-announcements]").forEach((btn) => {
@@ -39644,6 +39536,12 @@ function bindImChannelEvents(): void {
     void saveImChannelFromSettings(modal, ed, t("已保存通道「{0}」", ed.name), true);
   });
 }
+
+// A child panel or discard prompt consumes Back without dismissing the sheet.
+(window as Window & { yeeCanSlideBack?: () => boolean }).yeeCanSlideBack = () =>
+  !mobileQuickMenuOpen && !isModalCloseBlocked(modal) && !sheetHasEdits(modal) &&
+  !(modal.kind === "cue-auth" && (directTopicsOpen || directSearchOpen)) &&
+  !(modal.kind === "none" && mobileGroupToolsOpen);
 
 (window as unknown as { __maamHandleAndroidBack?: () => boolean }).__maamHandleAndroidBack =
   (): boolean => {

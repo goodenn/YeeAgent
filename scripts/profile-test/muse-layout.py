@@ -16,7 +16,7 @@ with sync_playwright() as pw:
  def save(name):
   if os.getenv('OUT'):p.screenshot(path=os.environ['OUT']+'/'+name+'.png')
  save('before')
- for start,expected in [(264,414),(350,408),(100,158)]:
+ for start,expected in [(264,415),(350,415),(100,158)]:
   p.evaluate('y=>{bar.style.top=y+"px";yeeMuseKeyboard(422)}',start)
   p.wait_for_timeout(440)
   assert abs(p.evaluate('bar.getBoundingClientRect().bottom')-expected)<1
@@ -27,7 +27,7 @@ with sync_playwright() as pw:
  p.wait_for_timeout(120)
  p.evaluate('document.activeElement.blur()')
  p.wait_for_timeout(100)
- assert p.evaluate('bar.getBoundingClientRect().bottom===414')
+ assert p.evaluate('bar.getBoundingClientRect().bottom===415')
  p.evaluate('yeeMuseKeyboard(0)')
  p.wait_for_timeout(100)
  assert p.evaluate("bar.style.translate==='' && document.querySelector('nav').style.visibility===''")
@@ -41,10 +41,10 @@ with sync_playwright() as pw:
    document.querySelector('[role=textbox]').focus();yeeMuseKeyboard(422)
  }""")
  p.wait_for_timeout(450)
- assert p.evaluate('bar.getBoundingClientRect().bottom===414 && document.querySelector("nav").style.visibility==="hidden"')
+ assert p.evaluate('bar.getBoundingClientRect().bottom===415 && document.querySelector("nav").style.visibility==="hidden"')
  p.evaluate("yeeMuseKeyboard(380)")
  p.wait_for_timeout(120)
- assert p.evaluate('bar.getBoundingClientRect().bottom===372')
+ assert p.evaluate('bar.getBoundingClientRect().bottom===373')
  p.evaluate("document.activeElement.blur();yeeMuseKeyboard(0)")
  p.wait_for_timeout(120)
  assert p.evaluate("clip.style.translate==='' && document.querySelector('nav').style.visibility===''")

@@ -507,7 +507,9 @@ impl SessionManager {
       }
       if acc.provider_id.is_dot() {
         let dot_profile_dir = profiles_root.join(&acc.uuid);
-        if let Some(creds) = crate::protocol_dot::load_oauth_credentials(&dot_profile_dir) {
+        #[cfg(target_os = "ios")]
+        self.validate_ios_profile_key(&AccountKey { provider_id: acc.provider_id.clone(), uuid: acc.uuid.clone() }).await?;
+        if let Some(creds) = crate::protocol_dot::try_load_oauth_credentials(&dot_profile_dir)? {
           dot_oauth_credentials.insert(key_str, creds);
           has_account_auth = true;
         }
@@ -1956,6 +1958,8 @@ impl SessionManager {
     }
 
     for (key, profile_dir, creds) in pending_dot_writes {
+      #[cfg(target_os = "ios")]
+      self.validate_ios_profile_key(&key).await?;
       match crate::protocol_dot::save_oauth_credentials(&profile_dir, &creds) {
         Ok(_) => {
           cookie_ok_keys.insert(key.clone());

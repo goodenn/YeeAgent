@@ -269,7 +269,7 @@ impl SessionManager {
     };
     let cookie_res = self.read_protocol_cookie_header_for_key(app, &base_key).await;
     let has_dot_oauth =
-      member_key.provider_id.is_dot() && crate::protocol_dot::has_oauth_credentials(&dot_profile_dir);
+      member_key.provider_id.is_dot() && (!cfg!(target_os = "ios") || cookie_res.is_ok()) && crate::protocol_dot::has_oauth_credentials(&dot_profile_dir);
     let can_fp_fallback = if cfg!(desktop) {
       crate::extensions::can_use_fingerprint_group_turn(app, member_key).await
     } else {
@@ -278,7 +278,7 @@ impl SessionManager {
     let cookie_header = match cookie_res {
       Ok(h) => h,
       Err(read_err) => {
-        if has_dot_oauth {
+        if has_dot_oauth && !cfg!(target_os = "ios") {
           String::new()
         } else if can_fp_fallback {
           return None;

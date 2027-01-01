@@ -1,5 +1,9 @@
+#[cfg(target_os = "ios")]
+use crate::protocol_client::{muse_http_client as build_protocol_http_client, muse_http_client as build_muse_retry_client};
+#[cfg(not(target_os = "ios"))]
+use crate::protocol_client::{build_protocol_http_client, build_fresh_http1_protocol_client as build_muse_retry_client};
 use crate::protocol_client::{
-  build_protocol_http_client, classify_media_kind, evict_protocol_http_client,
+  classify_media_kind, evict_protocol_http_client,
   fetch_media_as_data_url, format_reqwest_error, DirectUploadAttachment, ProtocolOutcome,
   ProtocolReply, SubmissionCheckpoint,
 };
@@ -258,10 +262,21 @@ pub fn resolve_noise_ws_url(gateway_url: &str) -> url::Url {
   url::Url::parse(DEFAULT_MUSE_NOISE_WS).unwrap()
 }
 
-fn muse_headers(cookie_header: &str) -> reqwest::header::HeaderMap {
+#[cfg(target_os = "ios")]
+#[path = "muse_cookies.rs"]
+pub(crate) mod muse_cookies;
+
+fn muse_headers(cookie_header: &str, _path: &str) -> reqwest::header::HeaderMap {
   let mut h = reqwest::header::HeaderMap::new();
-  if let Ok(v) = reqwest::header::HeaderValue::from_str(cookie_header) {
-    h.insert(reqwest::header::COOKIE, v);
+  #[cfg(target_os = "ios")]
+  let scoped = muse_cookies::for_path(cookie_header, _path);
+  #[cfg(target_os = "ios")]
+  let cookie_header = scoped.as_str();
+  if !cookie_header.is_empty() {
+    if let Ok(mut v) = reqwest::header::HeaderValue::from_str(cookie_header) {
+      v.set_sensitive(true);
+      h.insert(reqwest::header::COOKIE, v);
+    }
   }
   h.insert(
     reqwest::header::ORIGIN,
@@ -302,6 +317,17 @@ fn muse_headers(cookie_header: &str) -> reqwest::header::HeaderMap {
   h
 }
 
+// Only an authoritative answer can change local sign-in state. An error
+// envelope (even HTTP 200 with ok:false) is not evidence of logout.
+fn muse_auth_state(status: u16, body: &str) -> Option<bool> {
+  if status == 401 { return Some(false); }
+  if !(200..300).contains(&status) { return None; }
+  let data = serde_json::from_str::<Value>(body).ok()?;
+  if data.get("error").is_some_and(|v| !v.is_null()) { return None; }
+  if let Some(value) = data.get("authenticated").and_then(Value::as_bool) { return Some(value); }
+  (data.get("ok").and_then(Value::as_bool) == Some(true)).then_some(true)
+}
+
 pub async fn auth_check(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
@@ -309,12 +335,16 @@ pub async fn auth_check(
   if cookie_header.trim().is_empty() {
     return ProtocolOutcome::NeedsAuth("缺少 Muse 登录 Cookie".to_string());
   }
+  #[cfg(target_os = "ios")]
+  if muse_cookies::for_path(cookie_header, "/api/auth/check").is_empty() {
+    return ProtocolOutcome::FallbackWebView("暂未读取到适用于 Muse 登录检查的资料".into());
+  }
   let Ok(client) = build_protocol_http_client(proxy_url, 15) else {
     return ProtocolOutcome::FallbackWebView("初始化 Muse 协议客户端失败".to_string());
   };
   let resp = match client
     .post(format!("{MUSE_ORIGIN}/api/auth/check"))
-    .headers(muse_headers(cookie_header))
+    .headers(muse_headers(cookie_header, "/api/auth/check"))
     .json(&serde_json::json!({}))
     .send()
     .await
@@ -324,30 +354,11 @@ pub async fn auth_check(
   };
   let status = resp.status().as_u16();
   let body_text = resp.text().await.unwrap_or_default();
-  if status == 401 {
-    return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
+  match muse_auth_state(status, &body_text) {
+    Some(true) => ProtocolOutcome::Ok(true),
+    Some(false) => ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string()),
+    None => ProtocolOutcome::FallbackWebView(format!("Muse 暂时无法确认登录状态 (HTTP {status})，请稍后重试")),
   }
-  if status == 403 {
-    let trimmed = body_text.trim_start();
-    let low = trimmed.to_ascii_lowercase();
-    let looks_like_waf_html = trimmed.starts_with('<')
-      || low.contains("<!doctype html")
-      || low.contains("<html")
-      || low.contains("just a moment")
-      || low.contains("cloudflare")
-      || low.contains("attention required");
-    if looks_like_waf_html {
-      return ProtocolOutcome::FallbackWebView("Muse 鉴权被风控拦截(403)，请检查代理节点".to_string());
-    }
-    return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
-  }
-  if let Ok(v) = serde_json::from_str::<Value>(&body_text) {
-    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
-      return ProtocolOutcome::Ok(true);
-    }
-    return ProtocolOutcome::NeedsAuth("Muse 会话未登录".to_string());
-  }
-  ProtocolOutcome::FallbackWebView("Muse 鉴权响应解析失败".to_string())
 }
 
 fn format_muse_reset_epoch(raw_ts: f64) -> Option<String> {
@@ -592,7 +603,7 @@ async fn discover_muse_sub_action_id(
 ) -> Option<String> {
   let html = client
     .get(format!("{MUSE_ORIGIN}/"))
-    .headers(muse_headers(cookie_header))
+    .headers(muse_headers(cookie_header, "/"))
     .send()
     .await
     .ok()?
@@ -619,7 +630,7 @@ async fn discover_muse_sub_action_id(
   for path in script_paths {
     if let Ok(resp) = client
       .get(format!("{MUSE_ORIGIN}{path}"))
-      .headers(muse_headers(cookie_header))
+      .headers(muse_headers(cookie_header, path))
       .send()
       .await
     {
@@ -638,7 +649,7 @@ async fn post_muse_sub_action(
   cookie_header: &str,
   action_id: &str,
 ) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
-  let mut h = muse_headers(cookie_header);
+  let mut h = muse_headers(cookie_header, "/");
   h.insert(
     reqwest::header::ACCEPT,
     reqwest::header::HeaderValue::from_static("text/x-component"),
@@ -726,14 +737,14 @@ async fn post_muse_json_with_retry(
     } else {
       evict_protocol_http_client(proxy_url);
       tokio::time::sleep(Duration::from_millis(BACKOFF_MS[attempt - 1])).await;
-      match crate::protocol_client::build_fresh_http1_protocol_client(proxy_url, timeout_secs) {
+      match build_muse_retry_client(proxy_url, timeout_secs) {
         Ok(c) => c,
         Err(_) => return Err(last_err.unwrap_or_else(|| "初始化重试 HTTP 客户端失败".to_string())),
       }
     };
     match req_client
       .post(url)
-      .headers(muse_headers(cookie_header))
+      .headers(muse_headers(cookie_header, url.strip_prefix(MUSE_ORIGIN).unwrap_or("/")))
       .timeout(Duration::from_secs(timeout_secs))
       .json(body)
       .send()
@@ -783,7 +794,7 @@ pub async fn fetch_gateway_creds(
     if round % 3 == 0 {
       let wake_url = format!("{MUSE_ORIGIN}/api/hatch/vm/wake");
       let wake_body = serde_json::json!({ "retry_count": round });
-      let _ = post_muse_json_with_retry(
+      let wake = post_muse_json_with_retry(
         client,
         proxy_url,
         &wake_url,
@@ -792,6 +803,12 @@ pub async fn fetch_gateway_creds(
         rem_secs.min(4),
       )
       .await;
+      if let Ok(response) = wake {
+        let code = response.status().as_u16();
+        if matches!(code, 403 | 429) {
+          return ProtocolOutcome::FallbackWebView(format!("Muse 暂时限制访问 (HTTP {code})，请稍后重试"));
+        }
+      }
     }
 
     for vm_type in ["standard", "hatch_vm"] {
@@ -826,8 +843,10 @@ pub async fn fetch_gateway_creds(
           continue;
         }
       };
-      if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
-        return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
+      match resp.status().as_u16() {
+        401 => return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string()),
+        code @ (403 | 429) => return ProtocolOutcome::FallbackWebView(format!("Muse 暂时限制访问 (HTTP {code})，请稍后重试")),
+        _ => (),
       }
       if !resp.status().is_success() {
         continue;
@@ -896,18 +915,8 @@ pub async fn fetch_gateway_creds(
   if tok_status == 401 {
     return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
   }
-  if tok_status == 403 {
-    let body_text = tok_resp.text().await.unwrap_or_default();
-    let trimmed = body_text.trim();
-    let low = trimmed.to_ascii_lowercase();
-    let looks_like_waf = trimmed.starts_with('<')
-      || low.contains("cloudflare")
-      || low.contains("captcha")
-      || low.contains("access denied");
-    if looks_like_waf {
-      return ProtocolOutcome::FallbackWebView("Muse 获取 token 触发站点风控 (HTTP 403)".to_string());
-    }
-    return ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string());
+  if tok_status == 403 || tok_status == 429 {
+    return ProtocolOutcome::FallbackWebView(format!("Muse 暂时限制访问 (HTTP {tok_status})，请稍后重试"));
   }
   if !(200..300).contains(&tok_status) {
     return ProtocolOutcome::FallbackWebView(format!("Muse 获取 token 失败: HTTP {tok_status}"));

@@ -13,6 +13,10 @@ const dirtyButtons = [
 ].join(",");
 let prompt: HTMLDialogElement | null = null;
 
+export function sheetHasEdits(sheet: Sheet): boolean {
+  return edited.has(sheet);
+}
+
 export function cancelDiscardPrompt() {
   if (!prompt) return false;
   prompt.close();

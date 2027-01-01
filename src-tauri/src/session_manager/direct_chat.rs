@@ -3,18 +3,19 @@ use super::*;
 #[cfg(target_os = "ios")]
 async fn read_ios_cookie_with_retry<F, Fut>(muse: bool, mut read: F) -> Result<String, String>
 where F: FnMut() -> Fut, Fut: std::future::Future<Output = Result<String, String>> {
-  for delay in [0u64, 250, 650] {
-    if delay != 0 {
-      if !muse { break; }
-      tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-    }
+  // The iOS 17 bridge already attaches an inert page on an empty store.
+  // Allow at most one further read for a write in transit. No send lives here.
+  for attempt in 0..2 {
     match read().await {
       Ok(header) if !header.trim().is_empty() => return Ok(header),
-      Ok(_) => continue,
-      Err(reason) if muse && delay != 650 && (reason.contains("Profile not found") ||
-        reason.to_ascii_lowercase().contains("timed out")) => continue,
+      Ok(_) if muse && attempt == 0 => (),
+      Ok(_) => break,
+      Err(reason) if muse && attempt == 0 &&
+        (reason.contains("Profile not found") || reason.contains("Profile changing") ||
+         reason.to_ascii_lowercase().contains("timed out")) => (),
       Err(reason) => return Err(reason),
     }
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
   }
   Err("账号暂无有效登录凭据".to_string())
 }
@@ -391,7 +392,7 @@ impl SessionManager {
     let cookie_header = match self.read_protocol_cookie_header_for_key(app, target_key).await {
       Ok(c) => c,
       Err(hint) => {
-        if target_key.provider_id.is_dot()
+        if !cfg!(target_os = "ios") && target_key.provider_id.is_dot()
           && crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
         {
           String::new()
@@ -575,13 +576,32 @@ impl SessionManager {
     Ok(())
   }
 
+  #[cfg(target_os = "ios")]
+  async fn ios_auth_check_current(&self, key: &AccountKey, started: u64) -> Result<bool, String> {
+    self.validate_ios_profile_key(key).await?;
+    let locked = self.inner.lock().await;
+    Ok(locked.store.accounts.iter().any(|a| a.provider_id == key.provider_id && a.uuid == key.uuid
+      && a.auth_updated_at_ms == started))
+  }
+
   pub(crate) async fn read_protocol_cookie_header_for_key(
     &self,
     app: &AppHandle,
     key: &AccountKey,
   ) -> Result<String, String> {
     #[cfg(target_os = "ios")]
-    self.validate_ios_profile_key(key).await?;
+    {
+      self.validate_ios_profile_key(key).await?;
+      // OAuth is independent of WebKit. Only permit an empty header after
+      // validating the account and reading this profile's actual credential.
+      if key.provider_id.is_dot() {
+        let dir = self.app_data_dir().await.join("profiles").join(&base_account_key(key).uuid);
+        if crate::protocol_dot::try_load_oauth_credentials(&dir)?.is_some() {
+          self.validate_ios_profile_key(key).await?;
+          return Ok(String::new());
+        }
+      }
+    }
     if crate::agent_backend::uses_cookie_free_auth(&key.provider_id) {
       return Ok(String::new());
     }
@@ -724,13 +744,21 @@ impl SessionManager {
       #[cfg(target_os = "ios")]
       {
         self.invalidate_windows_protocol_cookie_cache(&base_account_key(key));
-        // Reopen the exact same persistent store. Never reuse stale cookies or repeat a send.
+        // The navigation allowlist includes OAuth and unrelated embedded sites.
+        // Only request cookies for the Muse service for its native protocol.
+        let hosts = if key.provider_id.is_muse() { vec!["muse.ai".to_string()] } else { spec.cookie_hosts() };
         return read_ios_cookie_with_retry(key.provider_id.is_muse(), || async {
-          let _guard = self.protocol_cookie_read_lock.lock().await;
+          // Swift serializes all WebKit operations per UUID, including import/delete.
           self.validate_ios_profile_key(key).await?;
-          let result = platform::mobile::export_profile_cookies(app, &key.uuid, spec.cookie_hosts(), urls.clone()).await;
+          let result = platform::mobile::export_profile_cookies(app, &key.uuid, hosts.clone(), urls.clone()).await;
           self.validate_ios_profile_key(key).await?;
-          Ok(result?.into_iter().filter(|c| !c.name.trim().is_empty())
+          let cookies = result?;
+          if key.provider_id.is_muse() {
+            return crate::protocol_muse::muse_cookies::snapshot(cookies.into_iter()
+              .filter(|c| c.domain.trim_start_matches('.').eq_ignore_ascii_case("muse.ai"))
+              .map(|c| (c.path, c.name, c.value)).collect());
+          }
+          Ok(cookies.into_iter().filter(|c| !c.name.trim().is_empty())
             .map(|c| format!("{}={}", c.name.trim(), c.value)).collect::<Vec<_>>().join("; "))
         }).await;
       }
@@ -1032,8 +1060,12 @@ impl SessionManager {
       self.read_protocol_cookie_header_for_key(app, &key).await
     } else {
       self.read_protocol_cookie_header_no_spawn(app, &key).await
-    }
-    .unwrap_or_default();
+    };
+    let cookie_header = match cookie_header {
+      Ok(header) => header,
+      Err(_) if cfg!(target_os = "ios") => return false,
+      Err(_) => String::new(),
+    };
     if cookie_header.trim().is_empty()
       && !(key.provider_id.is_dot() && crate::protocol_dot::has_oauth_credentials(&profile_dir))
     {
@@ -1361,13 +1393,16 @@ impl SessionManager {
         crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await;
       if matches!(outcome, crate::protocol_client::ProtocolOutcome::NeedsAuth(_)) && was_authenticated {
         self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
-        if let Ok(fresh_cookie) = self.read_protocol_cookie_header_for_key(app, &key).await {
-          if !fresh_cookie.trim().is_empty() && fresh_cookie != cookie_header {
-            outcome =
-              crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &fresh_cookie).await;
+        match self.read_protocol_cookie_header_for_key(app, &key).await {
+          Ok(fresh) if !fresh.is_empty() && fresh != cookie_header => {
+            outcome = crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &fresh).await;
           }
+          Err(_) if cfg!(target_os = "ios") => return Ok(self.get_snapshot().await),
+          _ => (),
         }
       }
+      #[cfg(target_os = "ios")]
+      if !self.ios_auth_check_current(&key, auth_updated_at_ms).await? { return Ok(self.get_snapshot().await); }
       match outcome {
         crate::protocol_client::ProtocolOutcome::Ok(st) => {
           let _ = self
@@ -1417,6 +1452,8 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
+          // A transient probe failure is not a page error (the list treats those as offline).
+          #[cfg(not(target_os = "ios"))]
           locked.account_page_errors.insert(key, format!("proxy:{err}"));
           if emit_notice {
             locked.notice = Some(err);
@@ -1737,6 +1774,8 @@ impl SessionManager {
             ),
             crate::protocol_dot::fetch_dot_quota(proxy_url.as_ref(), &st),
           );
+          #[cfg(target_os = "ios")]
+          if !self.ios_auth_check_current(&key, auth_updated_at_ms).await? { return Ok(self.get_snapshot().await); }
           let resolved_id = st.email.or(st.display_name);
           let _ = self
             .apply_detected_metadata(
@@ -1764,6 +1803,8 @@ impl SessionManager {
           Ok(snap)
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
+          #[cfg(target_os = "ios")]
+          if !self.ios_auth_check_current(&key, auth_updated_at_ms).await? { return Ok(self.get_snapshot().await); }
           self
             .apply_logged_out_state_with_reason(app, key, 0, "dot_refresh_needs_auth")
             .await;
@@ -1785,6 +1826,7 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
+          #[cfg(not(target_os = "ios"))]
           locked.account_page_errors.insert(key, format!("proxy:{err}"));
           if emit_notice {
             locked.notice = Some(err);
@@ -3190,7 +3232,7 @@ impl SessionManager {
     {
       Ok(c) => c,
       Err(hint) => {
-        if target_key.provider_id.is_dot()
+        if !cfg!(target_os = "ios") && target_key.provider_id.is_dot()
           && crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
         {
           String::new()
@@ -3969,6 +4011,10 @@ impl SessionManager {
         cookie_read.as_ref().err().map(|reason| {
           if reason.contains("暂停") || reason.contains("paused") || reason.contains("清理") || reason.contains("冲突") {
             "Muse 账号暂停或正在清理，消息未发送。请先检查当前账号状态。"
+          } else if reason.contains("timed out") || reason.contains("Profile changing") {
+            "Muse 登录资料仍在同步，消息未发送。请稍后重试。"
+          } else if reason.contains("Profile not found") {
+            "未找到此账号的本地网页资料，消息未发送。请先打开此账号网页。"
           } else if reason.contains("暂无有效登录凭据") {
             "Muse 暂未读到登录凭据，消息未发送。请打开此账号网页确认登录状态。"
           } else {
@@ -3976,8 +4022,11 @@ impl SessionManager {
           }
         })
       } else { None };
+      let dot_read_issue = if cfg!(target_os = "ios") && key.provider_id.is_dot() {
+        cookie_read.as_ref().err().cloned()
+      } else { None };
       let cookie_header = cookie_read.unwrap_or_default();
-      let has_dot_auth = key.provider_id.is_dot()
+      let has_dot_auth = key.provider_id.is_dot() && dot_read_issue.is_none()
         && (crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
           || crate::protocol_dot::has_dot_auth_cookie(&cookie_header));
       let missing_auth = if key.provider_id.is_dot() {
@@ -3998,7 +4047,7 @@ impl SessionManager {
         let hint = if let Some(issue) = muse_read_issue { issue.to_string() } else if key.provider_id.is_cue() {
           "缺少 Cue 登录凭据，请重新授权".to_string()
         } else if key.provider_id.is_dot() {
-          "请点击「打开系统浏览器登录」完成 OpenAI 授权".to_string()
+          dot_read_issue.clone().unwrap_or_else(|| "请点击「打开系统浏览器登录」完成 OpenAI 授权".to_string())
         } else if key.provider_id.is_xiaodou() {
           "缺少小豆（豆包）登录 Cookie，请切回网页登录或导入 Cookie".to_string()
         } else if key.provider_id.is_gemini() {
@@ -4012,7 +4061,7 @@ impl SessionManager {
             &key.provider_id,
             &key.uuid,
             &assistant_msg_id,
-            if muse_read_issue.is_some() { GroupReplyStatus::Error } else { GroupReplyStatus::NeedsAuth },
+            if muse_read_issue.is_some() || dot_read_issue.is_some() { GroupReplyStatus::Error } else { GroupReplyStatus::NeedsAuth },
             None,
             Some(Some(hint)),
             None,
@@ -4099,6 +4148,10 @@ impl SessionManager {
         _ = &mut cancel_rx => None,
         res = async {
           let _channel_guard = mgr.acquire_account_protocol_channel(&key).await;
+          #[cfg(target_os = "ios")]
+          if let Err(reason) = mgr.validate_ios_profile_key(&key).await {
+            return crate::protocol_client::ProtocolOutcome::NeedsAuth(reason);
+          }
           let initial_outcome = if key.provider_id.is_hark() {
             let hark_prompt = context_prompt.as_deref().unwrap_or(&content);
             crate::protocol_hark::send_and_poll_reply(

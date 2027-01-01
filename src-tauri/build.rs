@@ -136,8 +136,6 @@ const APP_COMMANDS: &[&str] = &[
   "download_and_install_update",
   "apply_frontend_hot_update",
   "rollback_frontend_hot_update",
-  "get_community_qr",
-  "get_special_thanks",
   "get_sponsors",
   "get_announcements",
   "get_current_lottery",

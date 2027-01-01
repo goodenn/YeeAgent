@@ -337,27 +337,47 @@ public class AccountSessionPlugin: Plugin {
   private var lastNetworkPathKey: String?
   private var pendingNetNotifyWorkItem: DispatchWorkItem?
   private let pathMonitorQueue = DispatchQueue(label: "com.ldjx.accountmanager.netpath")
-  private var cookieOpQueue: [(@escaping () -> Void) -> Void] = []
-  private var cookieOpRunning = false
+  private struct CookieOp {
+    let invoke: Invoke
+    let writing: Bool
+    let run: (@escaping () -> Void) -> Void
+  }
+  // All queue transitions and WebKit completions are on the main thread.
+  // A blocked write must not allow a concurrent write to the same profile.
+  private var cookieQueues: [UUID: [CookieOp]] = [:]
+  private var stalledCookieWrites = Set<UUID>()
   private var lastHostReloadAt: TimeInterval = 0
 
-  private func enqueueCookieOp(_ op: @escaping (@escaping () -> Void) -> Void) {
+  private func enqueueCookieOp(_ id: UUID, _ invoke: Invoke, writing: Bool = false,
+                               _ run: @escaping (@escaping () -> Void) -> Void) {
     DispatchQueue.main.async {
-      self.cookieOpQueue.append(op)
-      self.drainCookieOpQueue()
+      guard !self.stalledCookieWrites.contains(id) else { invoke.reject("Profile write still pending"); return }
+      let idle = self.cookieQueues[id] == nil
+      self.cookieQueues[id, default: []].append(CookieOp(invoke: invoke, writing: writing, run: run))
+      if idle { self.drainCookieQueue(id) }
     }
   }
 
-  private func drainCookieOpQueue() {
-    if cookieOpRunning || cookieOpQueue.isEmpty {
-      return
+  private func drainCookieQueue(_ id: UUID) {
+    guard cookieQueues[id]?.isEmpty == false else { cookieQueues[id] = nil; return }
+    let next = cookieQueues[id]!.removeFirst()
+    var watchdog: Timer?
+    if next.writing {
+      let invoke = next.invoke
+      watchdog = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
+        guard let self else { return }
+        self.stalledCookieWrites.insert(id)
+        invoke.reject("Profile write timed out; check the account before retrying")
+        for pending in self.cookieQueues.removeValue(forKey: id) ?? [] {
+          pending.invoke.reject("Profile write still pending")
+        }
+      }
     }
-    cookieOpRunning = true
-    let next = cookieOpQueue.removeFirst()
-    next { [weak self] in
+    next.run { [weak self] in
+      watchdog?.invalidate()
       DispatchQueue.main.async {
-        self?.cookieOpRunning = false
-        self?.drainCookieOpQueue()
+        self?.stalledCookieWrites.remove(id)
+        self?.drainCookieQueue(id)
       }
     }
   }
@@ -785,7 +805,7 @@ public class AccountSessionPlugin: Plugin {
         invoke.reject(AccountSessionLanguage.text("账号资料 UUID 无效", "Invalid account profile UUID"))
         return
       }
-      enqueueCookieOp { done in
+      enqueueCookieOp(parsedUuid, invoke, writing: true) { done in
         MainActor.assumeIsolated { MuseWarmPage.shared.discard(normUuid) }
         let coordinator = AccountSessionCoordinator.shared
         guard coordinator.beginDeleteProfile(normUuid) else {
@@ -795,6 +815,7 @@ public class AccountSessionPlugin: Plugin {
         }
         let finish: (Error?) -> Void = { error in
           defer { coordinator.finishDeleteProfile(normUuid); done() }
+          if self.stalledCookieWrites.contains(parsedUuid) { return }
           if let error {
             invoke.reject(AccountSessionLanguage.text("删除 iOS 隔离资料失败: \(error.localizedDescription)",
               "Failed to delete iOS profile: \(error.localizedDescription)"))
@@ -805,6 +826,7 @@ public class AccountSessionPlugin: Plugin {
           invoke.resolve()
         }
         if #available(iOS 17.0, *) {
+          MainActor.assumeIsolated { ProfileCookieStore.release(parsedUuid) }
           ProfileStorePurge.remove(parsedUuid, completion: finish)
         } else {
           finish(nil)
@@ -1032,7 +1054,7 @@ public class AccountSessionPlugin: Plugin {
       }
       let normUuid = args.uuid.lowercased()
 
-      enqueueCookieOp { done in
+      enqueueCookieOp(parsedUuid, invoke) { done in
         let finishCopy: ([HTTPCookie]) -> Void = { cookies in
           guard let header = Self.buildCopyCookieHeader(from: cookies, entryHost: entryHost) else {
             invoke.reject(AccountSessionLanguage.text("该账号暂无可复制的 Cookie，请先登录", "No cookies to copy yet. Please sign in first."))
@@ -1053,12 +1075,11 @@ public class AccountSessionPlugin: Plugin {
             done()
             return
           }
-          WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
-            guard uuids.contains(parsedUuid) else { invoke.reject("Profile not found"); done(); return }
-            let store = WKWebsiteDataStore(forIdentifier: parsedUuid)
-            store.httpCookieStore.getAllCookies { cookies in
-              _ = store
-              guard AccountSessionCoordinator.shared.mayReadProfile(normUuid) else { invoke.reject("Profile paused"); done(); return }
+          MainActor.assumeIsolated {
+            ProfileCookieStore.read(parsedUuid, muse: ["muse.ai", "www.muse.ai"].contains(entryHost), allowed: {
+              AccountSessionCoordinator.shared.mayReadProfile(normUuid)
+            }) { cookies, error in
+              guard let cookies else { invoke.reject(error ?? "Profile unavailable"); done(); return }
               finishCopy(cookies)
             }
           }
@@ -1092,7 +1113,7 @@ public class AccountSessionPlugin: Plugin {
       }
       let normUuid = args.uuid.lowercased()
 
-      enqueueCookieOp { done in
+      enqueueCookieOp(parsedUuid, invoke, writing: true) { done in
         MainActor.assumeIsolated { MuseWarmPage.shared.discard(normUuid) }
         let (parsedCookies, replaceConflicts, _) = Self.parseIncomingCookies(args: args, defaultUrl: defaultUrl)
         if parsedCookies.isEmpty {
@@ -1102,6 +1123,7 @@ public class AccountSessionPlugin: Plugin {
         }
 
         let finish: (Bool) -> Void = { written in
+          if self.stalledCookieWrites.contains(parsedUuid) { done(); return }
           if written {
             invoke.resolve()
           } else {
@@ -1114,7 +1136,9 @@ public class AccountSessionPlugin: Plugin {
         }
         let clearHosts = args.clearHosts ?? []
         if #available(iOS 17.0, *) {
-          let store = WKWebsiteDataStore(forIdentifier: parsedUuid)
+          let store = MainActor.assumeIsolated {
+            ProfileCookieStore.open(parsedUuid, retainSession: ["www.muse.ai", "muse.ai"].contains(defaultUrl.host?.lowercased() ?? ""))
+          }
           do { try LegacyCookieVault.shared.purgeProfile(uuid: normUuid) }
           catch { invoke.reject(AccountSessionLanguage.text("未能清理旧版 Cookie 备份", "Failed to remove obsolete cookie backup")); done(); return }
           Self.applyCookiesToStore(
@@ -1170,7 +1194,7 @@ public class AccountSessionPlugin: Plugin {
       let allowed = args.allowedHosts
         .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() }
         .filter { !$0.isEmpty }
-      enqueueCookieOp { done in
+      enqueueCookieOp(parsedUuid, invoke) { done in
         let finishExport: ([HTTPCookie]) -> Void = { liveCookies in
           if !liveCookies.isEmpty {
             LegacyCookieVault.shared.saveCookies(uuid: normUuid, cookies: liveCookies)
@@ -1188,12 +1212,12 @@ public class AccountSessionPlugin: Plugin {
             done()
             return
           }
-          WKWebsiteDataStore.fetchAllDataStoreIdentifiers { uuids in
-            guard uuids.contains(parsedUuid) else { invoke.reject("Profile not found"); done(); return }
-            let store = WKWebsiteDataStore(forIdentifier: parsedUuid)
-            store.httpCookieStore.getAllCookies { cookies in
-              _ = store
-              guard AccountSessionCoordinator.shared.mayReadProfile(normUuid) else { invoke.reject("Profile paused"); done(); return }
+          MainActor.assumeIsolated {
+            ProfileCookieStore.read(parsedUuid, muse: allowed.contains("muse.ai"),
+              includeSubdomains: allowed.count > 1, allowed: {
+              AccountSessionCoordinator.shared.mayReadProfile(normUuid)
+            }) { cookies, error in
+              guard let cookies else { invoke.reject(error ?? "Profile unavailable"); done(); return }
               invoke.resolve(ExportProfileCookiesResult(cookies: Self.buildExportCookieItems(from: cookies, allowed: allowed)))
               done()
             }

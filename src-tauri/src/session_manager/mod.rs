@@ -3872,6 +3872,11 @@ impl SessionManager {
         return Err("资料已恢复或仍在使用，已取消物理删除".to_string());
       }
     }
+    #[cfg(target_os = "ios")]
+    if key.provider_id.is_dot() {
+      let dir = self.app_data_dir().await.join("profiles").join(uuid_str);
+      crate::protocol_dot::clear_ios_oauth_credentials(&dir)?;
+    }
     if key.provider_id.is_plugin() {
       let dir = self.app_data_dir().await;
       crate::extensions::clear_plugin_account_kv(&dir, &key.provider_id, uuid_str, clear_plugin_credentials)?;

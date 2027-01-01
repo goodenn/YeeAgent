@@ -1352,10 +1352,10 @@ pub async fn download_dot_media_bytes_result(
   {
     Ok(res) => Ok(res),
     Err((true, first_err)) => {
-      if let Some(creds) = load_oauth_credentials(profile_dir) {
+      if let Some(creds) = credentials_after_rejection(profile_dir, &session)? {
         if let Some(ref rt) = creds.refresh_token {
           if let Ok(refreshed) = refresh_oauth_token(proxy_url, rt, Some(&creds)).await {
-            let _ = save_oauth_credentials(profile_dir, &refreshed);
+            save_refreshed_credentials(profile_dir, &creds, &refreshed)?;
             return download_dot_bytes_with_session(
               &client,
               &refreshed.to_session_info(),
@@ -2765,6 +2765,31 @@ pub fn has_oauth_credentials(profile_dir: &Path) -> bool {
   load_oauth_credentials(profile_dir).is_some()
 }
 
+#[cfg(target_os = "ios")]
+#[path = "dot_keychain.rs"]
+mod dot_keychain;
+
+pub fn try_load_oauth_credentials(dir: &Path) -> Result<Option<DotOAuthCredentials>, String> {
+  #[cfg(target_os = "ios")]
+  { dot_keychain::load(dir) }
+  #[cfg(not(target_os = "ios"))]
+  { Ok(load_oauth_credentials(dir)) }
+}
+// A delayed 401 belongs only to the credential used to send the original
+// request. It must not trigger a refresh or retry with a newer login.
+fn credentials_after_rejection(dir: &Path, session: &DotSessionInfo) -> Result<Option<DotOAuthCredentials>, String> {
+  let stored = try_load_oauth_credentials(dir)?;
+  if cfg!(target_os = "ios") && stored.as_ref().is_some_and(|v| v.access_token != session.access_token) {
+    return Err("Dot 登录状态已变化，未重试旧请求".into());
+  }
+  Ok(stored)
+}
+#[cfg(target_os = "ios")]
+pub fn load_oauth_credentials(dir: &Path) -> Option<DotOAuthCredentials> {
+  try_load_oauth_credentials(dir).ok().flatten()
+}
+
+#[cfg(not(target_os = "ios"))]
 pub fn load_oauth_credentials(profile_dir: &Path) -> Option<DotOAuthCredentials> {
   let path = oauth_credentials_path(profile_dir);
   let bytes = fs::read(path).ok()?;
@@ -2776,6 +2801,12 @@ pub fn load_oauth_credentials(profile_dir: &Path) -> Option<DotOAuthCredentials>
   }
 }
 
+#[cfg(target_os = "ios")]
+pub fn save_oauth_credentials(dir: &Path, creds: &DotOAuthCredentials) -> Result<(), String> {
+  dot_keychain::save(dir, creds, None)
+}
+
+#[cfg(not(target_os = "ios"))]
 pub fn save_oauth_credentials(
   profile_dir: &Path,
   creds: &DotOAuthCredentials,
@@ -2796,6 +2827,17 @@ pub fn save_oauth_credentials(
   })
 }
 
+fn save_refreshed_credentials(dir: &Path, previous: &DotOAuthCredentials, next: &DotOAuthCredentials) -> Result<(), String> {
+  #[cfg(target_os = "ios")]
+  { dot_keychain::save(dir, next, Some(previous)) }
+  #[cfg(not(target_os = "ios"))]
+  { let _ = previous; save_oauth_credentials(dir, next) }
+}
+
+#[cfg(target_os = "ios")]
+pub fn clear_ios_oauth_credentials(dir: &Path) -> Result<(), String> { dot_keychain::clear(dir) }
+
+#[cfg(not(target_os = "ios"))]
 pub fn clear_oauth_credentials(profile_dir: &Path) {
   let _ = fs::remove_file(oauth_credentials_path(profile_dir));
 }
@@ -3014,7 +3056,11 @@ pub async fn resolve_session_info(
   proxy_url: Option<&Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<DotSessionInfo> {
-  if let Some(creds) = load_oauth_credentials(profile_dir) {
+  let stored = match try_load_oauth_credentials(profile_dir) {
+    Ok(creds) => creds,
+    Err(err) => return ProtocolOutcome::FallbackWebView(err),
+  };
+  if let Some(creds) = stored {
     let needs_refresh = creds
       .expires_at_ms
       .map(|exp| exp <= now_ms().saturating_add(300_000))
@@ -3023,7 +3069,9 @@ pub async fn resolve_session_info(
       if let Some(ref rt) = creds.refresh_token {
         match refresh_oauth_token(proxy_url, rt, Some(&creds)).await {
           Ok(refreshed) => {
-            let _ = save_oauth_credentials(profile_dir, &refreshed);
+            if let Err(err) = save_refreshed_credentials(profile_dir, &creds, &refreshed) {
+              return ProtocolOutcome::FallbackWebView(err);
+            }
             return ProtocolOutcome::Ok(refreshed.to_session_info());
           }
           Err(err) => {
@@ -3031,9 +3079,13 @@ pub async fn resolve_session_info(
             let looks_auth_rejected = low.contains("invalid_grant")
               || low.contains("invalid_token")
               || low.contains("http 401")
-              || low.contains("http 400")
+              || (!cfg!(target_os = "ios") && low.contains("http 400"))
               || low.contains("token_expired")
               || low.contains("revoked");
+            #[cfg(target_os = "ios")]
+            if !looks_auth_rejected && creds.expires_at_ms.is_some_and(|exp| exp <= now_ms()) {
+              return ProtocolOutcome::FallbackWebView("暂时无法刷新 Dot 授权，请稍后重试".into());
+            }
             let looks_network = !looks_auth_rejected
               && (low.contains("刷新 openai token 失败")
                 || low.contains("超时")
@@ -3057,6 +3109,8 @@ pub async fn resolve_session_info(
             }
           }
         }
+      } else if cfg!(target_os = "ios") && creds.expires_at_ms.is_some_and(|exp| exp <= now_ms()) {
+        return ProtocolOutcome::NeedsAuth("Dot 授权已过期，请重新登录".into());
       }
     }
     return ProtocolOutcome::Ok(creds.to_session_info());
@@ -4540,10 +4594,16 @@ pub async fn send_and_stream_reply_with_attachments_and_meta(
   )
   .await;
   if let ProtocolOutcome::NeedsAuth(_) = &first {
-    if let Some(creds) = load_oauth_credentials(profile_dir) {
+    let stored = match credentials_after_rejection(profile_dir, &session) {
+      Ok(stored) => stored,
+      Err(err) => return ProtocolOutcome::FallbackWebView(err),
+    };
+    if let Some(creds) = stored {
       if let Some(ref rt) = creds.refresh_token {
         if let Ok(refreshed) = refresh_oauth_token(proxy_url, rt, Some(&creds)).await {
-          let _ = save_oauth_credentials(profile_dir, &refreshed);
+          if let Err(err) = save_refreshed_credentials(profile_dir, &creds, &refreshed) {
+            return ProtocolOutcome::FallbackWebView(err);
+          }
           return send_and_stream_with_session(
             proxy_url,
             &refreshed.to_session_info(),
@@ -4617,10 +4677,16 @@ pub async fn send_and_stream_reply_for_studio(
   )
   .await;
   if let ProtocolOutcome::NeedsAuth(_) = &outcome {
-    if let Some(creds) = load_oauth_credentials(profile_dir) {
+    let stored = match credentials_after_rejection(profile_dir, &session) {
+      Ok(stored) => stored,
+      Err(err) => return ProtocolOutcome::FallbackWebView(err),
+    };
+    if let Some(creds) = stored {
       if let Some(ref rt) = creds.refresh_token {
         if let Ok(refreshed) = refresh_oauth_token(proxy_url, rt, Some(&creds)).await {
-          let _ = save_oauth_credentials(profile_dir, &refreshed);
+          if let Err(err) = save_refreshed_credentials(profile_dir, &creds, &refreshed) {
+            return ProtocolOutcome::FallbackWebView(err);
+          }
           outcome = send_and_stream_with_session(
             proxy_url,
             &refreshed.to_session_info(),

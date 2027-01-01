@@ -13,6 +13,14 @@ This is an independent project, not an official client of any AI provider.
   provider's account enforcement or avoidance of its terms.
 - Do not put credentials or production account data in the repository or CI logs.
 
+## YeeAgent 0.10.15 — upgrade and device checks
+
+- Muse: verify an ordinary article link, a delayed popup, a redirect, an OAuth connector and an attachment. Public links that leave WebKit do not inherit app cookies or the per-account proxy. Check a Markdown link containing nested parentheses in lightweight chat.
+- Test a multiline editor with Chinese composition, keyboard dismissal, and a cancelled edge swipe. Returning must preserve the account list and must not discard a dirty form.
+- With disposable A/B profiles, test cold launch, a manual status refresh, copy/export, clear and delete. A transient auth error is not proof that the user logged out. Respect a paused profile rather than retrying a challenge.
+- iOS Dot credentials migrate from the per-profile JSON file to Keychain when read. The legacy file is removed only after read-back verification. Use the same bundle identifier and signing team for upgrades; keep a way to reauthorize. Downgrading cannot recover credentials from the old file. Explicit account sync can still include login material.
+- Confirm Dot can refresh quota without browser cookies. Check lock/unlock, a cancelled login, deletion and stale refresh completion. Host-side Rust tests use an in-memory Keychain substitute, not Apple Security services.
+
 ## Build
 Use the YeeAgent iOS workflow (manual trigger or push to yeeagent/ios-community).
 It builds an unsigned arm64 IPA and attaches it and its SHA-256 hash as a workflow artifact.
