@@ -37,6 +37,7 @@ quota_source += "impl Manager {\n" + part(direct, "  pub(super) fn apply_muse_qu
 source += "pub mod storage { use serde::{Deserialize,Serialize};\n"
 source += "#[derive(Debug,Clone,PartialEq,Eq,Default,Serialize,Deserialize)]\n#[serde(rename_all=\"camelCase\")]\n"
 source += part(storage, "pub struct QuotaDetail {", "\n}") + "\n}\n"
+source += part(storage, "pub fn normalize_account_email(", "\n}") + "\n}\n"
 source += "pub use crate::protocol_muse::AccountRecord; }\n"
 source += part(dot, "pub fn oauth_credentials_path(", "\n}")+"\n}\n"
 source += "#[derive(Clone,serde::Serialize,serde::Deserialize)]\n" + part(dot, "pub struct DotOAuthCredentials {", "\n}")+"\n}\n"
@@ -172,7 +173,8 @@ fn cookie_read_limits() {
 with TemporaryDirectory() as root:
     d=Path(root)
     (d/"src").mkdir()
-    (d/"src/lib.rs").write_text(source)
+    (d/"src/lib.rs").write_text(source+"\nmod identity;\n")
+    (d/"src/identity.rs").write_bytes(Path("src-tauri/src/protocol_muse/identity.rs").read_bytes())
     (d/"src/protocol_muse.rs").write_text(quota_source)
     (d/"src/protocol_muse").mkdir()
     (d/"src/protocol_muse/quota.rs").write_bytes(Path("src-tauri/src/protocol_muse/quota.rs").read_bytes())

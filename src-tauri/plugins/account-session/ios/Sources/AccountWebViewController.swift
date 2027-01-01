@@ -2753,8 +2753,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if let popup = popupWebView, !popupContainer.isHidden { return }
 
     guard let boundView = mainWebView else { return }
+    let probedURL = boundView.url
     boundView.evaluateJavaScript(Self.identityProbeJs) { [weak self, weak boundView] result, _ in
       guard let self = self, let boundView, self.ownsView(boundView, spec: spec), !self.securityPaused,
+            boundView.url == probedURL, self.popupWebView == nil || self.popupContainer.isHidden,
             let jsonStr = result as? String,
             let data = jsonStr.data(using: .utf8),
             let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -2768,6 +2770,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       let loggedOut = (dict["loggedOut"] as? Bool) ?? false
 
       if isAuth {
+        if spec.providerId == "muse" {
+          guard let url = probedURL, url.scheme == "https", url.port == nil || url.port == 443,
+                ["muse.ai", "www.muse.ai"].contains(url.host?.lowercased() ?? "") else { return }
+        }
         self.hasConfirmedAuth = true
         self.consecutiveLoggedOutCount = 0
         self.staleResetDone = false
@@ -2865,10 +2871,12 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     const button = event.type === 'click' ? event.target.closest('button,[role="button"]') : null;
     if (event.type === 'click' && (!button || !/^(continue|next|log in|sign in|send code|继续|下一步|登录|发送验证码)$/i.test(button.innerText.trim()))) return;
     const form = button ? button.closest('form,[role="dialog"],main,[role="main"]') : event.target;
-    if (!form || form.querySelector('textarea,[contenteditable="true"]')) return;
+    if (!form || form.closest?.('article,[role="log"],[data-message-id],[data-testid*="share" i],[data-testid*="contact" i]') ||
+        form.querySelector('textarea,[contenteditable="true"],[data-message-id]') ||
+        /share with|invite members|contacts|邀请成员|分享给|联系人/i.test(form.innerText)) return;
     if (!/^(?:\/[^/]+)?\/(?:login|signin|auth|oauth|signup)(?:\/|$)/i.test(location.pathname) &&
         !/log in|sign in|登录|验证码|verification code|continue with email|使用邮箱继续/i.test(form.innerText)) return;
-    const fields = Array.from(form.querySelectorAll('input[type="email"],input[autocomplete="username"],input[autocomplete="email"],input[name="email"],input[inputmode="email"]'))
+    const fields = Array.from(form.querySelectorAll('input[type="email"],input[autocomplete="username"],input[autocomplete="email"],input[name="email"],input[inputmode="email"],input[name="username"],input[autocomplete~="username"],input[autocomplete~="email"]'))
       .filter(el => !el.disabled && !el.readOnly && ['text','email'].includes(el.type) && el.getBoundingClientRect().width > 20);
     if (fields.length !== 1) return;
     const email = fields[0].value.trim().toLowerCase();
@@ -2895,7 +2903,9 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       authCheck.checkedAt = Date.now();
       window.__yeeagentVerifiedEmail = "";
       window.__yeeViewerLabel = "";
-      bootRead = true;
+      bootBudget = 0; // Never reuse the previous login's bootstrap after logout.
+      earlyIdentity = null;
+      authEpoch++;
       window.__maamQuota = null;
       window.__maamQuotaDetail = null;
       try {
@@ -2906,7 +2916,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     // YeeAgent: only inspect explicit identity fields from an authenticated, same-origin account response.
     // Never promote an email found in a conversation or a login form to verified identity.
     const readMuseIdentity = (payload) => {
-      if (!payload || typeof payload !== 'object') return '';
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
       const roots = [payload, payload.user, payload.account, payload.profile, payload.viewer,
         payload.data, payload.data?.user, payload.data?.account, payload.data?.profile, payload.data?.viewer, payload.me, payload.currentUser, payload.current_user,
         payload.data?.me, payload.data?.currentUser, payload.data?.current_user,
@@ -2949,12 +2959,17 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
       return labels.size === 1 ? [...labels][0] : '';
     };
-    let bootRead = false;
+    // WebKit can finish navigation before the page receives its viewer rows.
+    // Reuse the normal probe ticks, never poll profile endpoints.
+    let bootBudget = 8;
+    let earlyIdentity = null;
+    const accountSurface = () => /^\/(?:settings|account|profile)?\/?$/.test(location.pathname);
+    const privateContent = 'article,[role="log"],[contenteditable="true"],[data-message-id],[data-testid*="chat-message" i],[data-testid*="share" i],[data-testid*="contact" i],[data-testid*="member" i],[data-testid*="invite" i]';
     window.__yeeMuseLabel = () => {
       if (authCheck.status !== 'ok' || window.__yeeagentRestricted) return '';
       const labels = new Set();
-      if (!bootRead) {
-        bootRead = true;
+      if (bootBudget > 0 && !window.__yeeViewerLabel && accountSurface()) {
+        bootBudget--;
         const data = document.getElementById?.('__NEXT_DATA__');
         if (data?.type === 'application/json') labels.add(readViewerRows(data.textContent));
         const flight = window.__next_f;
@@ -2972,15 +2987,16 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       }
       // Only visible, read-only account controls, never text in the chat timeline.
       for (const el of document.querySelectorAll('[data-testid="account-email"],[data-testid="user-email"],[data-testid="profile-email"],[role="menu"] [data-testid="account-header"]')) {
-        if (!el.getBoundingClientRect().width || el.closest('article,[role="log"],[contenteditable="true"],[data-message-id]')) continue;
+        if (!el.getBoundingClientRect().width || el.closest(privateContent) || el.isContentEditable || (el.tagName === 'INPUT' && !el.readOnly)) continue;
         const value = readMuseIdentity({email:el.value || el.innerText});
         if (value) labels.add(value);
       }
       for (const panel of document.querySelectorAll('[role="dialog"],[role="menu"],[data-testid="account-menu"]')) {
-        if (!panel.getBoundingClientRect().width || panel.querySelector('article,[role="log"],[contenteditable="true"],[data-message-id],textarea')) continue;
+        if (!panel.getBoundingClientRect().width || panel.closest(privateContent) ||
+            panel.querySelector(privateContent + ',textarea') || panel.closest('[role="dialog"]') && !accountSurface()) continue;
         const lines = (panel.innerText || '').split('\n').map(x => x.trim()).filter(Boolean);
         if (!lines.some(x => /^(?:my account|account settings|personal details|manage account|我的账号|我的账户|账号设置|账户设置|个人资料|个人信息|管理账户|管理账号|sign out|log out|退出登录|登出)$/i.test(x))) continue;
-        if (lines.some(x => /invite|share with|members|switch account|邀请|成员|切换账[号户]|切换账号/i.test(x))) continue;
+        if (lines.some(x => /invite|share|contact|recipient|members|switch account|邀请|分享|共享|联系[人簿]|收件人|成员|切换账[号户]|切换账号/i.test(x))) continue;
         for (const line of lines) {
           const email = readMuseIdentity({email:line});
           if (email) labels.add(email);
@@ -3150,12 +3166,31 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     };
     const isMuse = initHost === 'muse.ai' || initHost.endsWith('.muse.ai');
     let authEpoch = 0;
+    const identityOrigin = ['muse.ai','www.muse.ai'].includes(initHost) && !location.port;
+    // A response observed before authentication may only provide a short-lived
+    // label for this document's first successful check, never a verified ID.
+    const rememberEarly = payload => {
+      const email = readMuseIdentity(payload) || viewerLabel(payload);
+      if (!email) return;
+      if (!earlyIdentity) earlyIdentity = {email, time:Date.now(), epoch:authEpoch};
+      if (email !== earlyIdentity.email) earlyIdentity.email = '';
+    };
     const acceptAuth = (payload, generation) => {
       if (generation !== authEpoch || window.__yeeagentRestricted || !payload) return;
       // Keep a verified session on an ambiguous error envelope, just as the native probe does.
+      const early = earlyIdentity;
+      earlyIdentity = null;
       if (payload.error != null) return;
       if (payload.authenticated === false) { markAuthInvalid(); return; }
-      if (payload.ok === true || payload.authenticated === true) { acceptMuseIdentity(payload); markAuthOk(); }
+      if (payload.ok === true || payload.authenticated === true) {
+        if (identityOrigin && payload.ok !== false) {
+          acceptMuseIdentity(payload);
+          if (early?.email && (early.epoch === generation || (early.epoch === 0 && generation === 1)) &&
+              Date.now() - early.time < 15000 && !window.__yeeagentVerifiedEmail && !window.__yeeViewerLabel)
+            window.__yeeViewerLabel = early.email;
+        }
+        markAuthOk();
+      }
     };
     const origFetch = window.fetch;
     if (isPrimaryHost && typeof origFetch === 'function') {
@@ -3206,18 +3241,18 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
               res.clone().json().then((payload) => {
                 if (authRequest) { acceptAuth(payload, generation); return; }
                 if (generation !== authEpoch || authCheck.status === 'invalid' || window.__yeeagentRestricted) return;
-                if (path === '/api/auth/check' && payload?.ok !== true) return;
-                if (payload?.ok === false || payload?.authenticated === false) return;
-                if (!payload || (path !== '/api/profile' && authCheck.status !== 'ok')) return;
+                if (!identityOrigin || reqMethod !== 'GET' || parsedUrl.search || !payload || payload.error != null ||
+                    payload.ok === false || payload.authenticated === false) return;
+                if (authCheck.status !== 'ok') { rememberEarly(payload); return; }
                 acceptMuseIdentity(payload);
-                if (readMuseIdentity(payload)) markAuthOk();
               }).catch(() => {});
             }
-            if (museResponse && ct.includes('text/x-component') && /^\/(?:settings|account|profile)?\/?$/.test(path)) {
+            if (museResponse && identityOrigin && ct.includes('text/x-component') && /^\/(?:settings|account|profile)?\/?$/.test(path)) {
               res.clone().text().then(text => {
                 if (generation !== authEpoch || authCheck.status === 'invalid' || window.__yeeagentRestricted) return;
                 const hint = readViewerRows(text);
-                if (hint) window.__yeeViewerLabel = hint;
+                if (hint && authCheck.status === 'ok') window.__yeeViewerLabel = hint;
+                else if (hint) rememberEarly({email:hint});
               }).catch(() => {});
             }
             if (!skipBodyClone && !ct.includes('event-stream') && !ct.includes('ndjson') && !ct.includes('stream') && (ct.includes('json') || ct.includes('text'))) {

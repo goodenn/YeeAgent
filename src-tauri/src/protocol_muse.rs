@@ -328,6 +328,17 @@ pub async fn auth_check(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
 ) -> ProtocolOutcome<bool> {
+  check_session(proxy_url, cookie_header, #[cfg(target_os = "ios")] None).await
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) mod identity;
+
+async fn check_session(
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+  #[cfg(target_os = "ios")] email: Option<&mut Option<String>>,
+) -> ProtocolOutcome<bool> {
   if cookie_header.trim().is_empty() {
     return ProtocolOutcome::NeedsAuth("缺少 Muse 登录 Cookie".to_string());
   }
@@ -351,7 +362,11 @@ pub async fn auth_check(
   let status = resp.status().as_u16();
   let body_text = resp.text().await.unwrap_or_default();
   match muse_auth_state(status, &body_text) {
-    Some(true) => ProtocolOutcome::Ok(true),
+    Some(true) => {
+      #[cfg(target_os = "ios")]
+      if let Some(output) = email { *output = identity::confirmed(&body_text); }
+      ProtocolOutcome::Ok(true)
+    }
     Some(false) => ProtocolOutcome::NeedsAuth("Muse 登录已过期".to_string()),
     None => ProtocolOutcome::FallbackWebView(format!("Muse 暂时无法确认登录状态 (HTTP {status})，请稍后重试")),
   }
@@ -457,8 +472,13 @@ async fn post_muse_sub_action(
 pub async fn fetch_account_status(
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
+  #[cfg(target_os = "ios")] email: &mut Option<String>,
 ) -> ProtocolOutcome<MuseAccountStatus> {
-  match auth_check(proxy_url, cookie_header).await {
+  #[cfg(target_os = "ios")]
+  let checked = check_session(proxy_url, cookie_header, Some(email)).await;
+  #[cfg(not(target_os = "ios"))]
+  let checked = auth_check(proxy_url, cookie_header).await;
+  match checked {
     ProtocolOutcome::NeedsAuth(msg) => return ProtocolOutcome::NeedsAuth(msg),
     ProtocolOutcome::FallbackWebView(msg) => return ProtocolOutcome::FallbackWebView(msg),
     ProtocolOutcome::Ok(true) => {}

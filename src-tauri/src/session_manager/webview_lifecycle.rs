@@ -6012,6 +6012,9 @@ impl SessionManager {
           .as_deref()
           .and_then(crate::storage::normalize_account_email)
       });
+    #[cfg(target_os = "ios")]
+    let detected_email = detected_email.filter(|detected| !key.provider_id.is_muse()
+      || target.account_email.as_ref().is_none_or(|old| old.eq_ignore_ascii_case(detected)));
     let prev_email = target.account_email.clone();
     let email_changed = detected_email
       .as_deref()
@@ -6022,7 +6025,7 @@ impl SessionManager {
         changed = true;
       }
     }
-    if email_changed {
+    if email_changed && !(cfg!(target_os = "ios") && key.provider_id.is_muse() && !target.auto_alias) {
       if let (Some(old_email), Some(new_email)) = (&prev_email, &detected_email) {
         if target.alias.eq_ignore_ascii_case(old_email) {
           target.alias = new_email.clone();
@@ -6032,10 +6035,15 @@ impl SessionManager {
       }
     }
 
+    #[cfg(target_os = "ios")]
+    let identity_opt = if key.provider_id.is_muse() {
+      target.account_email.clone()
+    } else { identity_opt };
+    let alias_limit = if cfg!(target_os = "ios") && key.provider_id.is_muse() { 124 } else { 80 };
     if target.auto_alias {
       if let Some(raw_id) = identity_opt {
         let cleaned = raw_id.trim();
-        if !cleaned.is_empty() && cleaned.len() <= 80 {
+        if !cleaned.is_empty() && cleaned.len() <= alias_limit {
           if target.alias != cleaned {
             target.alias = cleaned.to_string();
             alias_updated = Some(cleaned.to_string());
@@ -6045,7 +6053,7 @@ impl SessionManager {
         }
       } else if let Some(raw_soft) = soft_identity_opt {
         let cleaned = raw_soft.trim();
-        if !cleaned.is_empty() && cleaned.len() <= 80 {
+        if !cleaned.is_empty() && cleaned.len() <= alias_limit {
           let should_apply_soft = target.alias == "待登录账号"
             || (cleaned != "已登录账号" && target.alias != cleaned);
           if should_apply_soft {
@@ -6273,7 +6281,7 @@ impl SessionManager {
         let app_muse = app.clone();
         let key_muse = key.clone();
         tauri::async_runtime::spawn(async move {
-          let (proxy_url, already_has_quota) = {
+          let (proxy_url, already_has_quota, _auth_epoch) = {
             let locked = mgr_muse.inner.lock().await;
             let Some(account) = locked
               .store
@@ -6287,17 +6295,21 @@ impl SessionManager {
             let Ok(proxy) = Self::resolve_account_effective_proxy(&locked.store, account) else {
               return;
             };
-            (proxy, has_quota)
+            (proxy, has_quota, account.auth_updated_at_ms)
           };
           if already_has_quota {
             return;
           }
           if let Ok(cookie_header) = mgr_muse.read_protocol_cookie_header_for_key(&app_muse, &key_muse).await {
+            #[cfg(target_os = "ios")]
+            let mut email = None;
             if let crate::protocol_client::ProtocolOutcome::Ok(st) =
-              crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
+              crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header, #[cfg(target_os = "ios")] &mut email).await
             {
               let mut locked = mgr_muse.inner.lock().await;
               let (changed, hint_changed) = Self::apply_muse_quota_locked(&mut locked, &key_muse, st, false);
+              #[cfg(target_os = "ios")]
+              let changed = Self::backfill_muse_locked(&mut locked, &key_muse, _auth_epoch, email) || changed;
               if changed { locked.persist_or_notify(MessageWrites::Unchanged); }
               if changed || hint_changed {
                 let snap = Self::snapshot_from_locked(&locked);

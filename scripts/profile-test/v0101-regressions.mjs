@@ -119,3 +119,44 @@ for(const [domain,allow] of [['muse.ai',true],['auth.meta.com',true],['unrelated
   assert.deepEqual(results,allow?[mail]:[]);
 }
 console.log('PASS: Muse nested identity, bootstrap, settings, isolated login label and chat rejection');
+
+// 0.10.16: exercise the injected scripts, never a real login.
+const request = async (ctx, path) => { await ctx.window.fetch(path); await tick(); await tick(); };
+const early = fixture({responses:{'/api/me':[200,{user:{email:mail}}]}});
+await request(early,'/api/me');
+assert.equal(early.window.__yeeagentVerifiedEmail,undefined);
+await request(early,'/api/auth/check');
+assert.equal(early.read().displayHint,mail);
+assert.equal(early.read().verifiedEmail,'');
+await request(early,'/api/me');
+assert.equal(early.read().verifiedEmail,mail);
+const late = fixture();
+await request(late,'/api/auth/check');
+assert.equal(late.read().displayHint,'');
+late.window.__next_f=[[1,'1:'+JSON.stringify({viewer:{email:mail}})+'\n']];
+assert.equal(late.read().displayHint,mail);
+assert.deepEqual(late.calls,['/api/auth/check']);
+const other = fixture();
+await request(other,'/api/auth/check');
+assert.equal(other.read().displayHint,'');
+const logoutResponses={'/api/me':[200,{email:mail}],'/api/auth/check':[401,{}]};
+const logout=fixture({responses:logoutResponses});
+await request(logout,'/api/me'); await request(logout,'/api/auth/check');
+logoutResponses['/api/auth/check']=[200,{ok:true}];
+await request(logout,'/api/auth/check');
+assert.equal(logout.read().displayHint,'');
+assert.equal(logout.read().verifiedEmail,'');
+const injected = fixture({responses:{'/api/me':[200,{user:{email:mail}}], '/api/profile':[200,{error:'busy',email:mail}]}});
+await request(injected,'/api/auth/check');
+for (const url of ['/api/me?user=other','/api/profile','https://unrelated.invalid/api/me']) {
+  await request(injected,url);
+  assert.equal(injected.read().verifiedEmail,'');
+}
+for (const section of ['messages','contacts','share','members']) {
+  const ctx=fixture();
+  await request(ctx,'/api/auth/check');
+  ctx.window.__next_f=[[1,'1:'+JSON.stringify({[section]:[{viewer:{email:mail}}]})+'\n']];
+  assert.equal(ctx.read().displayHint,'');
+  assert.equal(ctx.read().verifiedEmail,'');
+}
+console.log('PASS Muse early label, late viewer, explicit confirmation, logout, isolated accounts and unrelated identity rejection');

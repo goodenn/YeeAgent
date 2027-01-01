@@ -1064,6 +1064,18 @@ impl SessionManager {
     }
   }
 
+  #[cfg(target_os = "ios")]
+  pub(super) fn backfill_muse_locked(locked: &mut InnerState, key: &AccountKey, epoch: u64, email: Option<String>) -> bool {
+    if !key.provider_id.is_muse() || locked.paused_profiles.contains(key)
+      || locked.store.pending_cleanup.iter().any(|k| k.uuid.eq_ignore_ascii_case(&key.uuid))
+      || locked.store.settings.provider_hidden(key.provider_id.as_str()) { return false; }
+    let mut matches = locked.store.accounts.iter_mut().filter(|a| a.uuid.eq_ignore_ascii_case(&key.uuid));
+    let Some(a) = matches.next() else { return false };
+    if matches.next().is_some() || a.provider_id != key.provider_id || a.auth_state != AuthState::Authenticated
+      || a.auth_updated_at_ms != epoch { return false; }
+    crate::protocol_muse::identity::backfill(&mut a.alias, &mut a.auto_alias, &mut a.account_email, email)
+  }
+
   async fn refresh_account_quota_only_inner(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -1078,7 +1090,7 @@ impl SessionManager {
     {
       return false;
     }
-    let (proxy_url, profile_dir, bound_thread_url) = {
+    let (proxy_url, profile_dir, bound_thread_url, _auth_epoch) = {
       let locked = self.inner.lock().await;
       let Some(acc) = locked.store.accounts.iter().find(|a| {
         a.provider_id == key.provider_id
@@ -1103,6 +1115,7 @@ impl SessionManager {
         proxy,
         locked.app_data_dir.join("profiles").join(&key.uuid),
         bound_thread,
+        acc.auth_updated_at_ms,
       )
     };
     let cookie_header = if allow_cold_spawn {
@@ -1122,11 +1135,15 @@ impl SessionManager {
     }
 
     if key.provider_id.is_muse() {
+      #[cfg(target_os = "ios")]
+      let mut email = None;
       let crate::protocol_client::ProtocolOutcome::Ok(status) =
-        crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await
+        crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header, #[cfg(target_os = "ios")] &mut email).await
       else { return false };
       let mut locked = self.inner.lock().await;
       let (changed, hint_changed) = Self::apply_muse_quota_locked(&mut locked, &key, status, false);
+      #[cfg(target_os = "ios")]
+      let changed = Self::backfill_muse_locked(&mut locked, &key, _auth_epoch, email) || changed;
       if changed && persist_and_emit { locked.persist_or_notify(MessageWrites::Unchanged); }
       if (persist_and_emit && changed) || (!changed && hint_changed) {
         let snap = Self::snapshot_from_locked(&locked);
@@ -1445,13 +1462,15 @@ impl SessionManager {
         crate::protocol_client::ProtocolOutcome::NeedsApproval { .. } => Ok(self.get_snapshot().await),
       }
     } else if key.provider_id.is_muse() {
+      #[cfg(target_os = "ios")]
+      let mut email = None;
       let mut outcome =
-        crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header).await;
+        crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &cookie_header, #[cfg(target_os = "ios")] &mut email).await;
       if matches!(outcome, crate::protocol_client::ProtocolOutcome::NeedsAuth(_)) && was_authenticated {
         self.invalidate_windows_protocol_cookie_cache(&base_account_key(&key));
         match self.read_protocol_cookie_header_for_key(app, &key).await {
           Ok(fresh) if !fresh.is_empty() && fresh != cookie_header => {
-            outcome = crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &fresh).await;
+            outcome = crate::protocol_muse::fetch_account_status(proxy_url.as_ref(), &fresh, #[cfg(target_os = "ios")] &mut email).await;
           }
           Err(_) if cfg!(target_os = "ios") => return Ok(self.get_snapshot().await),
           _ => (),
@@ -1467,6 +1486,8 @@ impl SessionManager {
           let mut locked = self.inner.lock().await;
           locked.account_page_errors.remove(&key);
           let (changed, _) = Self::apply_muse_quota_locked(&mut locked, &key, st, emit_notice);
+          #[cfg(target_os = "ios")]
+          let changed = Self::backfill_muse_locked(&mut locked, &key, auth_updated_at_ms, email) || changed;
           if changed { locked.persist_or_notify(MessageWrites::Unchanged); }
           let snap = Self::snapshot_from_locked(&locked);
           drop(locked);

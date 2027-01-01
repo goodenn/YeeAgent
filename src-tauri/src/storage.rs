@@ -2409,7 +2409,18 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| item_obj.get("account_email"))
         .and_then(|v| v.as_str())
         .and_then(normalize_account_email)
-        .or_else(|| normalize_account_email(&alias));
+        .or_else(|| {
+          // An iOS Muse note may itself look like an email. Only restore explicit identity.
+          if cfg!(target_os = "ios") && provider_id.is_muse() { None }
+          else { normalize_account_email(&alias) }
+        });
+      #[cfg(target_os = "ios")]
+      let (alias, auto_alias) = if provider_id.is_muse() && auto_alias && auth_state == AuthState::Authenticated {
+        match &account_email {
+          Some(email) => (email.clone(), false),
+          None => (alias, true),
+        }
+      } else { (alias, auto_alias) };
       let group_name = item_obj
         .get("groupName")
         .or_else(|| item_obj.get("group_name"))
