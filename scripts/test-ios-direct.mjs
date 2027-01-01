@@ -12,7 +12,8 @@ function handler(start, end, name) {
   assert.ok(begin >= 0 && finish > begin, name);
   return stripTypeScriptTypes(source.slice(begin, finish), { mode: "transform" }) + "\n" + name;
 }
-const submit = handler("const submitCueDirect = ", "\n    autoResizeComposerTextarea(cueDirectInput);", "submitCueDirect");
+const gate = handler("function beginDirectSubmission(", "let dotCallbackDraft", "beginDirectSubmission");
+const submit = gate + ";\n" + handler("const submitCueDirect = ", "\n    autoResizeComposerTextarea(cueDirectInput);", "submitCueDirect");
 const resume = handler("const reconcileVisibleChat = ", 'document.addEventListener("visibilitychange", reconcileVisibleChat)', "reconcileVisibleChat");
 
 for (const pid of ["muse", "dot"]) {
@@ -22,7 +23,7 @@ for (const pid of ["muse", "dot"]) {
       state: { platform: "ios" }, snapshot: { accounts: [], cueDirectChats: [] },
       activeDirectPid: pid, activeCueUuid: "one", activeDraftKey: key,
       modal: { kind: "cue-auth", providerId: pid, uuid: "one" },
-      museHistoryEpoch: 0, pendingDirectSubmissions: new Set(), navSwitchGen: 0, cueDirectSending: false,
+      museHistoryEpoch: 0, pendingDirectSubmissions: new Set(), navSwitchGen: 0,
       cueDirectInput: null, cueDirectDrafts: { [key]: "你好" }, directAttachedFiles: {},
       document: { querySelector: () => null }, t: x => x, forceChatScrollBottomKeys: new Set(),
       cueStageError: "", rerenderPreservingScroll() {}, acceptSnapshot() {}, calls: [],
@@ -41,7 +42,24 @@ for (const pid of ["muse", "dot"]) {
     if (mode === "change") ctx.modal.uuid = "two";
     if (mode === "nav") ctx.navSwitchGen++;
     if (mode === "edit") ctx.cueDirectDrafts[key] = "next";
-    if (mode === "double") await go();
+    if (mode === "double") {
+      const second = go();
+      const acquire = ctx.beginDirectSubmission;
+      assert.equal(acquire(pid, "one"), null);
+      acquire(pid, "two")();
+      acquire(pid === "dot" ? "muse" : "dot", "one")();
+      const clicks = {};
+      ctx.document.querySelectorAll = selector => [{
+        dataset: { resendDirectMsgId: "m", directRetryMsgId: "m" },
+        addEventListener: (_, fn) => { clicks[selector] = fn; }
+      }];
+      ctx.state.cueDirectChats = [{ providerId: pid, accountUuid: "one", messages: [{ id: "m", content: "old" }] }];
+      for (const [start, end] of [
+        ['document.querySelectorAll<HTMLButtonElement>("[data-resend-direct-msg-id]")', 'document.querySelector("#ext-direct-edit-btn")'],
+        ['document.querySelectorAll<HTMLButtonElement>("[data-direct-retry-msg-id]")', 'document.querySelectorAll<HTMLButtonElement>("[data-approve-msg-id]")']
+      ]) vm.runInNewContext(handler(start, end, "undefined"), ctx);
+      await Promise.all([second, ...Object.values(clicks).map(click => click())]);
+    }
     await first;
     const sent = ["double", "fail", "newDraft"].includes(mode);
     assert.deepEqual(ctx.calls, sent ? [["send_direct_message", pid, "one"]] : [], mode);

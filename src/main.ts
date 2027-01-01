@@ -2289,9 +2289,18 @@ let cueStageBusy = false;
 let cueTokenDraft = "";
 let cueStageError = "";
 let cueShowTokenPaste = false;
-let cueDirectSending = false;
 // File preparation may finish after a view rebind or a second tap.
 const pendingDirectSubmissions = new Set<string>();
+function beginDirectSubmission(providerId: string, uuid: string): (() => void) | null {
+  const key = providerId + ":" + uuid;
+  if (pendingDirectSubmissions.has(key) || snapshot?.cueDirectChats?.some(
+    c => (c.providerId ?? "cue") === providerId && c.accountUuid === uuid &&
+      c.messages.some(m => m.status === "queued" || m.status === "sending" || m.status === "streaming")
+  )) return null;
+  pendingDirectSubmissions.add(key);
+  if (providerId === "muse") museHistoryEpoch++;
+  return () => { pendingDirectSubmissions.delete(key); };
+}
 let dotCallbackDraft = "";
 let dotShowManualPaste = false;
 let geminiCookieDraft = "";
@@ -11797,7 +11806,6 @@ async function setModal(
   }
   if (prevKind === "cue-auth" && next.kind !== "cue-auth") {
     cueStageBusy = false;
-    cueDirectSending = false;
   }
   if (next.kind !== prevKind) {
     if (prevKind === "settings" && modal.kind === "settings" && next.kind !== "settings") {
@@ -19408,6 +19416,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
   const allMessages = directChat?.messages ?? [];
   const q = directSearchQuery.trim().toLowerCase();
   const draftKey = `${cfg.providerId}:${cfg.uuid}`;
+  const cueDirectSending = pendingDirectSubmissions.has(draftKey);
   const owner = `direct:${draftKey}:${directChat?.activeTopicId ?? ""}`;
   const page = chatPage(state, owner, allMessages, q);
   const draftVal = cueDirectDrafts[draftKey] ?? "";
@@ -30775,7 +30784,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
     document.querySelectorAll<HTMLButtonElement>("[data-resend-direct-msg-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        if (cueDirectSending) return;
         const mid = btn.dataset.resendDirectMsgId;
         const chat = (state.cueDirectChats ?? []).find(
           (c) => (c.providerId ?? "cue") === activeDirectPid && c.accountUuid === activeCueUuid
@@ -30783,25 +30791,32 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const msg = chat?.messages.find((m) => m.id === mid);
         if (!msg) return;
         const directScrollKey = `direct:${activeDirectPid}:${activeCueUuid}`;
-        cueDirectSending = true;
-        cueStageError = "";
-        forceChatScrollBottomKeys.add(directScrollKey);
-        rerenderPreservingScroll();
+        const release = beginDirectSubmission(activeDirectPid, activeCueUuid);
+        if (!release) return;
+        const nav = navSwitchGen;
         try {
+          cueStageError = "";
+          forceChatScrollBottomKeys.add(directScrollKey);
+          rerenderPreservingScroll();
           const uploadAttachments = await rebuildAttachmentsFromMessageMedia(msg.media);
+          if (nav !== navSwitchGen || (state.platform === "ios" && (modal.kind !== "cue-auth" ||
+              modal.uuid !== activeCueUuid || (modal.providerId ?? "cue") !== activeDirectPid))) return;
+          const current = snapshot?.cueDirectChats?.find(c =>
+            (c.providerId ?? "cue") === activeDirectPid && c.accountUuid === activeCueUuid);
+          if (!current || current.activeTopicId !== chat?.activeTopicId) return;
           if (!msg.content.trim() && uploadAttachments.length === 0) return;
-          snapshot = await invoke<ManagerSnapshot>("send_direct_message", {
+          const sent = await invoke<ManagerSnapshot>("send_direct_message", {
             providerId: activeDirectPid,
             uuid: activeCueUuid,
             content: msg.content,
             attachments: uploadAttachments.length > 0 ? uploadAttachments : undefined,
           });
+          if (nav === navSwitchGen) acceptSnapshot(sent);
           forceChatScrollBottomKeys.add(directScrollKey);
         } catch (err) {
-          cueStageError = String(err);
+          if (nav === navSwitchGen) cueStageError = String(err);
         } finally {
-          cueDirectSending = false;
-          rerenderPreservingScroll();
+                rerenderPreservingScroll();
         }
       });
     });
@@ -30951,18 +30966,28 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
     });
     document.querySelectorAll<HTMLButtonElement>("[data-direct-retry-msg-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (btn.dataset.confirmResend === "yes" &&
-            !window.confirm(t("Dot 可能已经执行了这条消息。确认要再次发送吗？"))) return;
+      btn.addEventListener("click", async () => {
         const msgId = btn.dataset.directRetryMsgId ?? "";
         if (!msgId) return;
-        void runCueStageAction(async () => {
-          snapshot = await invoke<ManagerSnapshot>("retry_direct_message", {
+        const release = beginDirectSubmission(activeDirectPid, activeCueUuid);
+        if (!release) return;
+        const nav = navSwitchGen;
+        try {
+          if (btn.dataset.confirmResend === "yes" &&
+              !window.confirm(t("Dot 可能已经执行了这条消息。确认要再次发送吗？"))) return;
+          cueStageError = "";
+          const sent = await invoke<ManagerSnapshot>("retry_direct_message", {
             providerId: activeDirectPid,
             uuid: activeCueUuid,
             msgId,
           });
-        });
+          if (nav === navSwitchGen) acceptSnapshot(sent);
+        } catch (err) {
+          if (nav === navSwitchGen) cueStageError = String(err);
+        } finally {
+          release();
+          rerenderPreservingScroll();
+        }
       });
     });
     document.querySelectorAll<HTMLButtonElement>("[data-approve-msg-id]").forEach((btn) => {
@@ -31319,7 +31344,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     const cueDirectInput = document.querySelector<HTMLTextAreaElement>("#cue-direct-input");
     const submitCueDirect = async () => {
-      if (cueDirectSending || document.querySelector("#cue-direct-stop-btn")) return;
+      if (document.querySelector("#cue-direct-stop-btn")) return;
       const baseText = (cueDirectDrafts[activeDraftKey] ?? cueDirectInput?.value ?? "").trim();
       const files = directAttachedFiles[activeDraftKey] ?? [];
       if (!baseText && files.length === 0) return;
@@ -31337,23 +31362,22 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const prevDraft = cueDirectDrafts[activeDraftKey] ?? cueDirectInput?.value ?? "";
       const prevFiles = [...files];
       const text = [baseText, attachBlock].filter(Boolean).join("\n\n");
-      if (pendingDirectSubmissions.has(activeDraftKey)) return;
-      pendingDirectSubmissions.add(activeDraftKey);
-      if (activeDirectPid === "muse") museHistoryEpoch++;
+      const release = beginDirectSubmission(activeDirectPid, activeCueUuid);
+      if (!release) return;
       try {
         await submitPrepared();
       } catch (error) {
         cueStageError = String(error);
-        rerenderPreservingScroll();
       } finally {
-        pendingDirectSubmissions.delete(activeDraftKey);
+        release();
+        rerenderPreservingScroll();
       }
 
       async function submitPrepared() {
         const startedAtNav = navSwitchGen;
         const uploadAttachments = await buildUploadAttachmentsWithPdfText(binFiles);
         const currentFiles = directAttachedFiles[activeDraftKey] ?? [];
-        if (startedAtNav !== navSwitchGen || cueDirectSending ||
+        if (startedAtNav !== navSwitchGen ||
             document.querySelector("#cue-direct-stop-btn") ||
             (cueDirectDrafts[activeDraftKey] ?? cueDirectInput?.value ?? "") !== prevDraft ||
             currentFiles.length !== prevFiles.length || prevFiles.some((f, i) => currentFiles[i] !== f)) return;
@@ -31414,7 +31438,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             ];
           }
         }
-        cueDirectSending = true;
         cueStageError = "";
         forceChatScrollBottomKeys.add(directScrollKey);
         rerenderPreservingScroll();
@@ -31441,9 +31464,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           if (!cueDirectDrafts[activeDraftKey]) cueDirectDrafts[activeDraftKey] = prevDraft;
           if (!directAttachedFiles[activeDraftKey]?.length) directAttachedFiles[activeDraftKey] = prevFiles;
           if (startedAtNav === navSwitchGen) cueStageError = String(err);
-        } finally {
-          cueDirectSending = false;
-          rerenderPreservingScroll();
         }
       }
     };
@@ -32739,7 +32759,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     render();
     try {
       for (const acc of targets) {
+        const release = beginDirectSubmission(acc.providerId, acc.uuid);
         try {
+          if (!release) throw new Error(t("发送中"));
           const nextSnap = await invoke<ManagerSnapshot>("send_direct_message", {
             providerId: acc.providerId,
             uuid: acc.uuid,
@@ -32751,6 +32773,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           progress.failed += 1;
           progress.errors.push(`${acc.alias || acc.uuid}: ${String(err)}`);
         } finally {
+          release?.();
           progress.done += 1;
           if (modal === currentModal) render();
         }
@@ -38038,19 +38061,19 @@ async function bootstrap(): Promise<void> {
         return;
       }
       if (scrollKey.startsWith("direct:")) {
-        if (cueDirectSending) return;
         const rest = scrollKey.slice("direct:".length);
         const colonIdx = rest.indexOf(":");
         if (colonIdx <= 0) return;
         const providerId = rest.slice(0, colonIdx);
         const uuid = rest.slice(colonIdx + 1);
         if (!uuid) return;
-        cueDirectSending = true;
-        cueStageError = "";
-        forceChatScrollBottomKeys.add(scrollKey);
-        rerenderPreservingScroll();
+        const release = beginDirectSubmission(providerId, uuid);
+        if (!release) return;
         void (async () => {
           try {
+            cueStageError = "";
+            forceChatScrollBottomKeys.add(scrollKey);
+            rerenderPreservingScroll();
             acceptSnapshot(
               await invoke<ManagerSnapshot>("send_direct_message", {
                 providerId,
@@ -38062,7 +38085,7 @@ async function bootstrap(): Promise<void> {
           } catch (err) {
             cueStageError = String(err);
           } finally {
-            cueDirectSending = false;
+            release();
             rerenderPreservingScroll();
           }
         })();
