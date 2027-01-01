@@ -33,6 +33,7 @@ workflows:
           fi
           source "$HOME/.cargo/env"
           rustup target add aarch64-apple-ios
+          rustup component add llvm-tools
           rustc --version
       - name: Install xcodegen
         script: |
